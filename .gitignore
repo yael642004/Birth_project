@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+server/data/inbox/*
+!server/data/inbox/.gitkeep
+server/data/processed/*
+!server/data/processed/.gitkeep
+server/data/errors/*
+!server/data/errors/.gitkeep
