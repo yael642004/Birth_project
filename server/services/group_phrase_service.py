@@ -220,6 +220,11 @@ def find_phrase_occurrences(cursor, phrase_id: int, persist: bool = True) -> Lis
     מסוימת, מילה 2 במיקום P+1 *באותה תעודה*, וכן הלאה, עד מילה N
     במיקום P+N-1.
 
+    התאמה מדויקת בלבד לפי WORD_ID - בכוונה בלי הרחבת קידומות עבריות
+    (בניגוד לחיפוש מילה בקונקורדנציה): ביטוי לשוני מוגדר כרצף סדור
+    ומדויק של מילים, ולכן צריך להימצא בדיוק כפי שהוגדר, לא בגרסאות
+    עם אותיות נוספות.
+
     שיטת העבודה: לוקחים את כל המופעים של המילה *הראשונה* בביטוי
     (בד"כ הכי נדיר/ממוקד מבין מילות הביטוי), ובודקים סביב כל מופע
     כזה האם שאר מילות הביטוי מופיעות ברצף במיקומים העוקבים. זה יעיל
@@ -303,19 +308,14 @@ def get_phrase_occurrences(cursor, phrase_id: int) -> List[Dict[str, Any]]:
     יחד עם שם הקובץ - לתצוגה נוחה למשתמש. זה השירות ל"לבקש את
     הופעותיו הנוספות" של ביטוי שכבר אותר.
     """
-
-
     cursor.execute("""
         SELECT po.POCCURRENCE_ID, po.CERTIFICATE_ID, bc.FILE_PATH,
-               po.START_POSITION, po.LINE_NUM, po.SENTENCE_ID,
-               -- הוסף כאן את שדה התאריך לפי השם שלו בבסיס הנתונים, למשל:
-               bc.CREATED_DATE AS CREATED_DATE
+               po.START_POSITION, po.LINE_NUM, po.SENTENCE_ID
         FROM PHRASE_OCCURRENCE po
         JOIN BIRTH_CERTIFICATE bc ON bc.CERTIFICATE_ID = po.CERTIFICATE_ID
         WHERE po.PHRASE_ID = :1
         ORDER BY po.CERTIFICATE_ID, po.START_POSITION
     """, [phrase_id])
-
     return _rows_to_dicts(cursor)
 
 
