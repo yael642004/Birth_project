@@ -149,8 +149,8 @@ def search_certificates(
         # LIKE-סיומת ולא שוויון מדויק: בעברית מילות יחס/יידוע (ה/ו/ב/כ/ל/מ/ש)
         # נדבקות למילה בלי רווח ("שהגב'"), ונשמרות כטוקן אחד. חיפוש שוויון
         # מדויק על "הגב" לא היה מוצא את "שהגב" - LIKE '%'||מילה כן.
-        conditions.append("w.NORMALIZED_TEXT LIKE :word")
-        params["word"] = f"%{word.lower()}"
+        conditions.append("w.NORMALIZED_TEXT = :word")
+        params["word"] = word.lower()
 
     if hospital_name:
         conditions.append("h.HOSPITAL_NAME LIKE :hospital_name")
@@ -226,9 +226,9 @@ def get_word_context(cursor, word: str, base_dir: str = "", context_lines: int =
         FROM WORD_OCCURRENCE wo
         JOIN WORDS w ON w.WORD_ID = wo.WORD_ID
         JOIN BIRTH_CERTIFICATE bc ON bc.CERTIFICATE_ID = wo.CERTIFICATE_ID
-        WHERE w.NORMALIZED_TEXT LIKE :word
+        WHERE w.NORMALIZED_TEXT = :word
         ORDER BY wo.CERTIFICATE_ID, wo.SENTENCE_NUM
-    """, {"word": f"%{word.lower()}"})
+    """,{"word": word.lower()})
     occurrences = cursor.fetchall()
 
     results = []
@@ -287,9 +287,9 @@ def get_word_index(cursor, word: str, certificate_id: Optional[int] = None) -> L
         FROM WORD_OCCURRENCE wo
         JOIN WORDS w ON w.WORD_ID = wo.WORD_ID
         JOIN BIRTH_CERTIFICATE bc ON bc.CERTIFICATE_ID = wo.CERTIFICATE_ID
-        WHERE w.NORMALIZED_TEXT LIKE :word
+       WHERE w.NORMALIZED_TEXT = :word
     """
-    params = {"word": f"%{word.lower()}"}
+    params = {"word": word.lower()}
     if certificate_id is not None:
         query += " AND wo.CERTIFICATE_ID = :cert_id"
         params["cert_id"] = certificate_id

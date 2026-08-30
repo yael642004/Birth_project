@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.venv/
 server/data/inbox/*
 !server/data/inbox/.gitkeep
 server/data/processed/*

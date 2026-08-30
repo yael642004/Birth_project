@@ -1,12 +1,9 @@
 """
-Concordance Panel Module
-
-Houses sub-tabs for analyzing text concordance, listing words, inspecting
-context lines, querying word indexes, and locating tokens by specific document positions.
+Concordance panel module.
 """
 import tkinter as tk
 from tkinter import ttk, messagebox
-from client.constants import COLOR_BG, COLOR_CARD, COLOR_ACCENT_DARK, COLOR_MUTED, FONT_LABEL, heb
+from client.constants import COLOR_BG, COLOR_CARD, COLOR_ACCENT_DARK, COLOR_MUTED, FONT_LABEL, heb, COLOR_TEXT
 from client.widgets import section_title, card, labeled_entry, action_button, build_results_table, fill_table, call_api
 from client import api_client as api
 
@@ -19,7 +16,6 @@ class ConcordancePanel(tk.Frame):
         inner = ttk.Notebook(self)
         inner.pack(fill="both", expand=True, padx=18, pady=18)
 
-        # Create notebook structure with sub-tabs for various concordance views
         inner.add(self._build_words_tab(inner), text="כל המילים")
         inner.add(self._build_context_tab(inner), text="הקשר המילה")
         inner.add(self._build_index_tab(inner), text="אינדקס מילה")
@@ -31,14 +27,84 @@ class ConcordancePanel(tk.Frame):
         action_button(tab, "הצגת מילים", self._list_words).pack(pady=8)
         container, self.words_tree = build_results_table(tab)
         container.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+        
+        # Right-click binding for adding a word to a group
+        self.words_tree.bind("<Button-3>", self._on_word_right_click)
+        
         return tab
 
     def _list_words(self):
         raw = self.words_cert_entry.get().strip()
-        cert_ids = [int(raw)] if raw else None
+        if raw:
+            try:
+                cert_ids = [int(raw)]
+            except ValueError:
+                messagebox.showwarning("שגיאת קלט", "יש להזין מספר תעודה תקין (ספרות בלבד).")
+                return
+        else:
+            cert_ids = None
+            
         rows = call_api(api.list_all_words, certificate_ids=cert_ids)
         if rows is not None:
             fill_table(self.words_tree, rows)
+
+    def _on_word_right_click(self, event):
+        """Handle right-click context menu on the words table."""
+        row_id = self.words_tree.identify_row(event.y)
+        if not row_id:
+            return
+        
+        self.words_tree.selection_set(row_id)
+        self.words_tree.focus(row_id)
+        
+        try:
+            cols = self.words_tree["columns"]
+            word_idx = cols.index("WORD_TEXT")
+            word_text = self.words_tree.item(row_id, "values")[word_idx]
+        except (ValueError, IndexError):
+            return
+
+        menu = tk.Menu(self, tearoff=0, font=FONT_LABEL)
+        menu.add_command(label=f"הוסף את המילה '{word_text}' לקבוצה...", 
+                         command=lambda: self._open_add_to_group_dialog(word_text))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _open_add_to_group_dialog(self, word_text):
+        """Open a dialog to add the selected word to a group."""
+        groups = call_api(api.list_word_groups)
+        if groups is None:
+            return
+        if not groups:
+            messagebox.showinfo("אין קבוצות", "טרם הוגדרו קבוצות במערכת. יש ליצור קבוצה בלשונית 'קבוצות וביטויים'.")
+            return
+
+        win = tk.Toplevel(self)
+        win.title("הוספת מילה לקבוצה")
+        win.geometry("400x200")
+        win.configure(bg=COLOR_BG)
+        
+        tk.Label(win, text=f"בחר קבוצה אליה תתווסף המילה:", bg=COLOR_BG, font=("Tahoma", 12, "bold")).pack(pady=(20, 10))
+        tk.Label(win, text=f"'{word_text}'", bg=COLOR_BG, fg=COLOR_ACCENT_DARK, font=("Tahoma", 12, "bold")).pack(pady=(0, 15))
+
+        group_names = [g["GROUP_NAME"] for g in groups]
+        combo = ttk.Combobox(win, values=group_names, state="readonly", font=FONT_LABEL, justify="right")
+        combo.pack(padx=20, fill="x")
+        if group_names:
+            combo.current(0)
+
+        def on_save():
+            selected_name = combo.get()
+            if not selected_name:
+                return
+            
+            # Resolve group ID from the selected name
+            selected_group_id = next(g["GROUP_ID"] for g in groups if g["GROUP_NAME"] == selected_name)
+            
+            if call_api(api.add_word_to_group, selected_group_id, word_text):
+                messagebox.showinfo("הצלחה", f"המילה '{word_text}' נוספה בהצלחה לקבוצה '{selected_name}'.", parent=win)
+                win.destroy()
+
+        action_button(win, "שמור", on_save).pack(pady=20)
 
     def _build_context_tab(self, parent):
         tab = tk.Frame(parent, bg=COLOR_BG)
@@ -52,7 +118,7 @@ class ConcordancePanel(tk.Frame):
         return tab
 
     def _show_context(self):
-        """Fetches and displays word context occurrences with clickable document links."""
+        """Fetch and display word context."""
         word = self.context_word_entry.get().strip()
         if not word:
             return
@@ -68,7 +134,6 @@ class ConcordancePanel(tk.Frame):
             self.context_text.insert("end", "אין מופעים למילה זו\n", "rtl")
             return
 
-        # Format and insert each context occurrence block into the text widget
         for i, ctx in enumerate(contexts, start=1):
             header_str = f"מופע {i} מתוך {len(contexts)}   —   תעודה {ctx['certificate_id']}"
             self.context_text.insert("end", header_str + "\n", "rtl")
@@ -83,13 +148,12 @@ class ConcordancePanel(tk.Frame):
             cert_id = ctx["certificate_id"]
             self.context_text.insert("end", "צפייה במסמך המלא\n\n", ("rtl", "link", link_tag))
 
-            # Bind click and hover interactions to open the full reconstructed document window
             self.context_text.tag_bind(link_tag, "<Button-1>", lambda e, cid=cert_id: self._open_full_document(cid))
             self.context_text.tag_bind(link_tag, "<Enter>", lambda e: self.context_text.configure(cursor="hand2"))
             self.context_text.tag_bind(link_tag, "<Leave>", lambda e: self.context_text.configure(cursor=""))
 
     def _open_full_document(self, certificate_id):
-        """Opens a popup window displaying the full reconstructed certificate text."""
+        """Open a window displaying the full document text."""
         text = call_api(api.get_reconstructed_certificate, certificate_id)
         if text is None:
             return
@@ -98,7 +162,7 @@ class ConcordancePanel(tk.Frame):
         win.geometry("700x600")
         win.configure(bg=COLOR_BG)
         
-        note = tk.Label(win, text="הצגת המסמך המלא מתוך נתוני המסד", bg=COLOR_BG, fg=COLOR_MUTED, font=FONT_LABEL, anchor="e")
+        note = tk.Label(win, text="הצגת המסמך המלא מתוך נתוני המסד (ניתן לסמן טקסט וללחוץ מקש ימני)", bg=COLOR_BG, fg=COLOR_MUTED, font=FONT_LABEL, anchor="e")
         note.pack(fill="x", padx=12, pady=(12, 0))
         
         doc_card = card(win)
@@ -111,11 +175,50 @@ class ConcordancePanel(tk.Frame):
         doc_text.pack(side="right", fill="both", expand=True)
         vsb.pack(side="left", fill="y")
 
-        # Insert lines with RTL explicit unicode markers for proper alignment
         for line in text.split('\n'):
-            doc_text.insert("end", "\u200F" + heb(line) + "\n", "rtl")
-
+            doc_text.insert("end", heb(line) + "\n", "rtl")
         doc_text.configure(state="disabled")
+        
+        doc_text.bind("<Button-3>", lambda e: self._on_doc_right_click(e, doc_text))
+
+    def _on_doc_right_click(self, event, text_widget):
+        """Handle right-click on the document text for phrase searching."""
+        try:
+            # Extract selected text and clean hidden RTL marks
+            selected_text = text_widget.get("sel.first", "sel.last").strip()
+            selected_text = selected_text.replace("\u200F", "")
+        except tk.TclError:
+            return
+
+        if not selected_text:
+            return
+
+        menu = tk.Menu(self, tearoff=0, font=FONT_LABEL)
+        
+        display_text = selected_text if len(selected_text) <= 25 else selected_text[:22] + "..."
+        menu.add_command(label=f"חפש הופעות נוספות לביטוי: '{display_text}'", 
+                         command=lambda: self._search_selected_phrase(selected_text))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _search_selected_phrase(self, phrase_text):
+        """Search for the selected phrase and show results in a new window."""
+        occurrences = call_api(api.search_text_for_phrase, phrase_text)
+        if occurrences is None:
+            return
+            
+        win = tk.Toplevel(self)
+        win.title("הופעות נוספות לביטוי")
+        win.geometry("900x400")
+        win.configure(bg=COLOR_BG)
+        
+        title = f"מופעים של הביטוי: '{phrase_text}' (נמצאו {len(occurrences)} מופעים)"
+        tk.Label(win, text=title, bg=COLOR_BG, fg=COLOR_TEXT, font=("Tahoma", 14, "bold"), anchor="e").pack(fill="x", padx=24, pady=(18, 8))
+        tk.Frame(win, bg=COLOR_ACCENT_DARK, height=2, width=36).pack(anchor="e", padx=24, pady=(4, 15))
+
+        container, tree = build_results_table(win)
+        container.pack(fill="both", expand=True, padx=24, pady=(0, 20))
+        fill_table(tree, occurrences)
+
 
     def _build_index_tab(self, parent):
         tab = tk.Frame(parent, bg=COLOR_BG)
