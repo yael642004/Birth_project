@@ -1,29 +1,22 @@
 """
-stats_service.py
-=================
-משלים את שירות הסטטיסטיקות הנדרש באפיון:
+Completes the statistics service required by the specifications:
 
-  "נתונים סטטיסטיים: מספר תווים במילה, במשפט, בעמוד, בפרק, בקובץ;
-   מספר מילים במשפט, בפרק וכו'; רשימות שכיחות למלים."
+  "Statistics: number of characters in a word, sentence, page, paragraph, file;
+   number of words in a sentence, paragraph, etc.; frequency lists for words."
 
-ברמת התעודה הבודדת ורשימות השכיחות זה כבר קיים ב-query_service.py
-(get_certificate_statistics, get_word_frequency) - כאן משלימים את
-הרמות הפרטניות יותר שטרם היו מכוסות: מילה בודדת, משפט בודד, פסקה
-בודדת, עמוד בודד, וכן תמונת מצב גלובלית על כל בסיס הנתונים.
+While single-certificate levels and frequency lists already exist in query_service.py
+(get_certificate_statistics, get_word_frequency), this module implements the finer-grained
+levels that were not yet covered: single word, single sentence, single paragraph, single page,
+and a global snapshot across the entire database.
 """
 
-from typing import Dict, Any
+from typing import Any, Dict
 
-# שימוש חוזר בפונקציות שכבר קיימות ותקינות, כדי לא לשכפל לוגיקה
 from server.services.query_service import get_certificate_statistics, get_word_frequency  # noqa: F401
 
 
-# ======================================================================
-# 1. מספר תווים במילה בודדת
-# ======================================================================
-
 def get_word_char_count(cursor, word: str) -> Dict[str, Any]:
-    """מספר התווים במילה נתונה ומספר ההופעות שלה."""
+    """Retrieves the character count and occurrence frequency for a given word."""
     cursor.execute(
         """
         SELECT w.WORD_TEXT, LENGTH(w.WORD_TEXT) AS CHAR_COUNT, COUNT(wo.OCCURRENCE_ID) AS WORD_COUNT
@@ -41,11 +34,8 @@ def get_word_char_count(cursor, word: str) -> Dict[str, Any]:
     return {"word": row[0], "found": True, "char_count": row[1], "word_count": row[2]}
 
 
-# ======================================================================
-# 2. מספר מילים/תווים במשפט בודד
-# ======================================================================
-
 def get_sentence_statistics(cursor, sentence_id: int) -> Dict[str, Any]:
+    """Calculates word and character counts for a single sentence."""
     cursor.execute("""
         SELECT COUNT(*) AS WORD_COUNT, COALESCE(SUM(LENGTH(w.WORD_TEXT)), 0) AS CHAR_COUNT
         FROM WORD_OCCURRENCE wo
@@ -65,17 +55,13 @@ def get_sentence_statistics(cursor, sentence_id: int) -> Dict[str, Any]:
         "sentence_id": sentence_id,
         "certificate_id": meta[0] if meta else None,
         "paragraph_id": meta[1] if meta else None,
-       # "sentence_num": meta[2] if meta else None, אני רוצה להוריד את השורה הכפולה בסטטיסטיקה
         "word_count": word_count,
         "char_count": char_count,
     }
 
 
-# ======================================================================
-# 3. מספר מילים/תווים/משפטים בפסקה בודדת
-# ======================================================================
-
 def get_paragraph_statistics(cursor, paragraph_id: int) -> Dict[str, Any]:
+    """Calculates word, character, and sentence statistics for a single paragraph."""
     cursor.execute("""
         SELECT COUNT(*) AS WORD_COUNT, COALESCE(SUM(LENGTH(w.WORD_TEXT)), 0) AS CHAR_COUNT
         FROM WORD_OCCURRENCE wo
@@ -98,7 +84,6 @@ def get_paragraph_statistics(cursor, paragraph_id: int) -> Dict[str, Any]:
     return {
         "paragraph_id": paragraph_id,
         "certificate_id": meta[0] if meta else None,
-        # "paragraph_num": meta[1] if meta else None, אני רוצה להוריד את השורה הכפולה בסטטיסטיקה
         "word_count": word_count,
         "char_count": char_count,
         "sentence_count": sentence_count,
@@ -106,14 +91,11 @@ def get_paragraph_statistics(cursor, paragraph_id: int) -> Dict[str, Any]:
     }
 
 
-# ======================================================================
-# 4. מספר מילים/תווים בעמוד בודד (בתוך תעודה)
-# ======================================================================
-
 def get_page_statistics(cursor, certificate_id: int, page_num: int = 1) -> Dict[str, Any]:
     """
-    בתעודות לידה כל תעודה היא עמוד אחד (PAGE_NUM=1 קבוע), אבל השירות
-    כללי - אם בעתיד ייטענו מסמכים מרובי-עמודים, הוא כבר תומך בכך.
+    Calculates statistics for a specific page within a certificate.
+    In birth certificates, each document is a single page (PAGE_NUM=1), 
+    but the service supports multi-page documents for future scalability.
     """
     cursor.execute("""
         SELECT COUNT(*) AS WORD_COUNT, COALESCE(SUM(LENGTH(w.WORD_TEXT)), 0) AS CHAR_COUNT
@@ -131,12 +113,8 @@ def get_page_statistics(cursor, certificate_id: int, page_num: int = 1) -> Dict[
     }
 
 
-# ======================================================================
-# 5. תמונת מצב גלובלית - כל בסיס הנתונים
-# ======================================================================
-
 def get_global_statistics(cursor) -> Dict[str, Any]:
-    """סטטיסטיקה מצטברת על כל בסיס הנתונים - שימושי להצגה במצגת/הדגמה."""
+    """Gathers aggregate statistics across the entire database for presentations and demos."""
     cursor.execute("SELECT COUNT(*) FROM BIRTH_CERTIFICATE")
     certificate_count = cursor.fetchone()[0]
 

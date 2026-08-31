@@ -1,107 +1,113 @@
 # מערכת קונקורדנציה - תעודות לידה
 
-מערכת לניהול, חיפוש, אינדוקס וניתוח של תעודות לידה. בדיוק כמו
-בפרויקט הדוגמה (Engagement CMS), המערכת מחולקת לשני חלקים נפרדים
-שמדברים רק דרך HTTP:
+מערכת חכמה לניהול, חיפוש, אינדוקס וניתוח טקסטואלי של תעודות לידה. המערכת מחולקת לשני חלקים נפרדים המתקשרים ביניהם דרך רשת (API/HTTP) בלבד:
 
-- **שרת** (`server/` — Python + Flask + Oracle) — מפרק קבצי טקסט,
-  שומר למסד הנתונים, וחושף API.
-- **לקוח** (`client/` — Tkinter Desktop) — ממשק המשתמש. **לא נוגע
-  ב-Oracle בעצמו** — כל פעולה עוברת דרך `client/api_client.py` בבקשת
-  HTTP אל השרת, בדיוק כמו ש-`core.js` בפרויקט הדוגמה מדבר רק עם
-  `http://localhost:3000/api` ולא עם PostgreSQL ישירות.
+**שרת** (server/ — Python + Flask + Oracle) — מפרק קבצי טקסט, שומר למסד הנתונים, ומנהל את כל הלוגיקה העסקית.
+**לקוח** (client/ — Tkinter Desktop) — ממשק המשתמש הגרפי המודולרי. הלקוח אינו מתחבר ישירות ל-Oracle, אלא מבצע קריאות לשרת דרך client/api_client.py.
 
-```text
-.
+## תכונות מרכזיות בממשק
+**מסך הבית (Home):** נקודת כניסה נוחה וסקירה כללית של המערכת.
+**טעינת מסמכים (Load Doc):** טעינת מסמכים בודדים או סריקת תיקיות (Batch).
+**חיפוש מתקדם (Search):** חיתוך וסינון תעודות לפי מאפיינים שונים ומילים בתוך הטקסט.
+**קונקורדנציה (Concordance):** ניתוח מקיף הכולל הצגת כל המילים, הקשר מילה (KWIC), אינדקס, ואיתור לפי מיקום מדויק (שורה/משפט/פסקה), כולל תפריטי קליק ימני להוספת מילים לקבוצות וחיפוש ביטויים במסמך המלא.
+**קבוצות וביטויים (Groups):** ניהול קבוצות מילים וביטויים לשוניים במערכת.
+**סטטיסטיקות (Stats):** ניתוח מדדים ברמת תעודה ומאגר.
+**כוונון (Tuning):** מערכת ייעודית להשוואת ביצועי שאילתות עם ובלי אינדקסים במסד הנתונים.
+
+---
+
+## מבנה הפרויקט
+
+text.
 ├── server/
-│   ├── app.py                 - נקודת הכניסה (מקביל ל-server.js)
+│   ├── app.py                 - נקודת הכניסה של השרת
 │   ├── requirements.txt
 │   ├── .env.example
 │   ├── config/
-│   │   └── db.py              - חיבור Oracle, קורא מ-.env
-│   ├── services/               - הלוגיקה העסקית (פרסור, שאילתות)
+│   │   └── db.py              - ניהול חיבור ל-Oracle (קריאה מ-.env)
+│   ├── services/              - שכבת הלוגיקה העסקית והשאילתות
 │   │   ├── Birth_parser.py
 │   │   ├── query_service.py
 │   │   ├── group_phrase_service.py
-│   │   └── stats_service.py
-│   ├── controllers/            - הופכים בקשת HTTP לקריאת service + JSON
+│   │   ├── stats_service.py
+│   │   └── tuning_service.py
+│   ├── controllers/           - בקרים המקשרים בין בקשות ה-HTTP לפונקציות ה-Services
+│   │   ├── certificate_controller.py
+│   │   ├── word_controller.py
+│   │   ├── group_phrase_controller.py
+│   │   └── stats_controller.py
 │   ├── routes/
-│   │   └── api.py              - כל ה-URL-ים תחת /api
-│   ├── watcher.py              - סורק server/data/inbox ברקע
+│   │   └── api.py             - הגדרת כל נתיבי ה-API תחת /api
+│   ├── watcher.py             - סורק קבצים אוטומטי ברקע לתיקיית inbox
 │   └── data/
-│       ├── inbox/
-│       ├── processed/
-│       └── errors/
+│       ├── inbox/             - קבצים הממתינים לעיבוד
+│       ├── processed/         - קבצים שעובדו בהצלחה
+│       └── errors/            - קבצים שנכשלו בעיבוד
 ├── client/
-│   ├── api_client.py           - עטיפת HTTP (מקביל ל-core.js/logic.js)
-│   ├── gui_app.py               - ה-GUI עצמו
+│   ├── api_client.py          - שכבת התקשורת מול השרת (Wrapper)
+│   ├── gui_app.py             - נקודת הכניסה הראשית לממשק הלקוח (Tkinter)
+│   ├── concordance_panel.py   - פאנל קונקורדנציה וניתוח טקסט
+│   ├── groups_panel.py        - פאנל ניהול קבוצות וביטויים
+│   ├── home_panel.py          - פאנל מסך הבית
+│   ├── load_doc_panel.py      - פאנל טעינת מסמכים
+│   ├── search_panel.py        - פאנל חיפוש תעודות
+│   ├── stats_panel.py         - פאנל סטטיסטיקות
+│   ├── tuning_panel.py        - פאנל כוונון והשוואת ביצועים
+│   ├── constants.py           - הגדרות עיצוב וקבועים גלובליים
+│   ├── widgets.py             - רכיבי ממשק משתמש נבנים מראש
 │   └── requirements.txt
+├── .gitignore                 - הגדרת קבצים ותיקיות להתעלמות בגיט (כגון .venv)
 └── sql/
     ├── Tabels_script.sql
     └── tuning_demo.sql
-```
+התקנה והגדרת סביבה
+מומלץ להפעיל את הפרויקט בתוך סביבה וירטואלית כדי למנוע התנגשות גרסאות:
 
-## התקנה
+יצירת סביבה וירטואלית והפעלתה (בסביבת Windows):
 
-מתיקיית השורש של הפרויקט:
+Bash
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+התקנת תלויות פייתון:
 
-```bash
+Bash
 pip install -r server/requirements.txt
 pip install -r client/requirements.txt
-```
 
-## הגדרת סביבה (Server)
+הגדרת משתני סביבה (Server)
+בתיקיית server/ יש להעתיק את הקובץ .env לקובץ חדש בשם .env ולמלא את פרטי החיבור האמיתיים למסד הנתונים שלכם:
 
-בתיקיית `server/` העתיקי את `.env.example` לקובץ `.env` ומלאי ערכים
-אמיתיים:
-
-```env
+קטע קוד
 ORACLE_USER=concordance_user
 ORACLE_PASSWORD=הסיסמה_האמיתית_שלך
 ORACLE_HOST=localhost
 ORACLE_PORT=1521
 ORACLE_SERVICE=XE
 PORT=5000
-```
+קובץ ה-.env עצמו מוסתר ואינו עולה ל-Git למטרות אבטחת מידע.
 
-קובץ ה-`.env` עצמו לא עולה ל-git (ראו `.gitignore`) - כך שהסיסמה
-לא נחשפת אם מעלים את הפרויקט ל-GitHub.
+הרצת המערכת
+המערכת דורשת הרצה של השרת והלקוח במקביל, כל אחד בחלון טרמינל נפרד.
 
-## הרצה
+שלב 1 — הפעלת השרת:
+מתיקיית השורש של הפרויקט, הריצו:
 
-**שלב 1 — להריץ את השרת** (מתיקיית השורש):
-
-```bash
+Bash
 python -m server.app
-```
+השרת יחל להאזין לכתובת http://localhost:5000/api. בנוסף, יופעל תהליך סריקה (Watcher) ברקע על התיקייה server/data/inbox שיטפל אוטומטית בכל קובץ שייזרק לשם.
 
-השרת יאזין על `http://localhost:5000`, וה-API תחת
-`http://localhost:5000/api`. בנוסף, השרת מריץ ברקע Watcher על
-`server/data/inbox` - כל קובץ `.txt` שמונח שם מעובד אוטומטית ועובר
-ל-`processed` או `errors` בהתאם לתוצאה.
+שלב 2 — הפעלת הלקוח:
+בחלון טרמינל חדש (מתיקיית השורש של הפרויקט), הריצו:
 
-**שלב 2 — לפתוח את הלקוח** (בטרמינל נפרד, מתיקיית השורש):
-
-```bash
+Bash
 python -m client.gui_app
-```
+עם עלייתו, הלקוח בודק זמינות שרת (GET /api/health). אם השרת זמין, הממשק ייפתח.
 
-הלקוח בודק בעליה שהשרת מגיב (`GET /api/health`) ואז פותח את הממשק.
+תקלות נפוצות ופתרונן
+"שגיאת תקשורת / לא ניתן להתחבר לשרת" — ודאו שהפעלתם קודם את השרת (python -m server.app) ושהוא רץ ללא שגיאות. ודאו שמשתנה ה-API_BASE_URL בקובץ api_client.py מעודכן נכון.
 
-## נקודות קצה מרכזיות ב-API
+שגיאת התחברות ל-DB (Oracle) — בדקו את תקינות ההגדרות בקובץ ה-.env של השרת, וכן ששירות ה-Oracle Listener פעיל במחשב שלכם.
 
-- `POST /api/certificates/load` — העלאת קובץ/י טקסט לעיבוד.
-- `GET  /api/certificates/search` — חיפוש תעודות לפי נתונים/מילה.
-- `GET  /api/certificates/<id>/stats` — סטטיסטיקת תעודה בודדת.
-- `GET  /api/words` , `/context` , `/index` , `/locate` , `/frequency`
-- `GET/POST /api/groups` , `/api/groups/<id>/words` , `/index`
-- `GET/POST /api/phrases` , `/search` , `/<id>/occurrences`
-- `GET  /api/stats/word-chars` , `/sentence/<id>` , `/paragraph/<id>` , `/page` , `/global`
-- `GET  /api/stats/tuning-comparison` — השוואת ביצועים עם/בלי אינדקס (הנושא הנוסף בפרויקט).
+כשלונות בטעינת קבצים — ודאו שהקבצים הנטענים הם בעלי סיומת .txt, מקודדים ב-UTF-8, ותואמים למבנה של תעודת לידה תקנית כפי שמוגדר בפרסר (Birth_parser.py).
 
-## תקלות נפוצות
-
-- **הלקוח לא מצליח להתחבר לשרת** — ודאי שהרצת קודם `python -m server.app`,
-  ושה-`API_BASE_URL` ב-`client/api_client.py` הוא `http://localhost:5000/api`.
-- **שגיאת חיבור ל-DB בשרת** — בדקי את `server/.env`, ושה-Oracle Listener פעיל.
-- **טעינת קובץ נכשלת** — ודאי שהקובץ בפורמט `.txt`.
+שגיאת ModuleNotFoundError — ודאו שהסביבה הווירטואלית שלכם מופעלת ((.venv)) ושהרצתם את פקודות ההתקנה (pip install) לכל קבצי ה-requirements.txt.

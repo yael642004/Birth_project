@@ -1,7 +1,7 @@
 """
-server/controllers/groups_controller.py
-=========================================
-מקביל ל-groupsController.js אצלם: ניהול קבוצות מילים.
+Equivalent to groupsController.js in their architecture: handles word group management, 
+including group creation, listing, member word additions/removals, and index lookups. 
+All functions return responses wrapped in jsonify for the Blueprint (routes/api.py).
 """
 
 from flask import request, jsonify
@@ -11,12 +11,14 @@ from server.services import group_phrase_service as gps
 
 
 def create_group():
-    """POST /api/groups   body: {"group_name": "...", "description": "..."}"""
+    """Creates a new word group with an optional description based on the provided JSON body."""
+    # Parse the incoming JSON body securely with silent failure handling
     body = request.get_json(force=True, silent=True) or {}
     name = (body.get("group_name") or "").strip()
     if not name:
-        return jsonify({"success": False, "error": "חובה לספק group_name"}), 400
+        return jsonify({"success": False, "error": "group_name is required"}), 400
 
+    # Open a database connection and cursor to create the word group and commit changes
     with get_cursor() as (connection, cursor):
         group_id = gps.create_word_group(cursor, name, body.get("description"))
         connection.commit()
@@ -24,19 +26,22 @@ def create_group():
 
 
 def list_groups():
-    """GET /api/groups"""
+    """Retrieves a list of all configured word groups."""
+    # Open a database cursor to fetch all word groups from the service layer
     with get_cursor() as (connection, cursor):
         rows = gps.list_word_groups(cursor)
     return jsonify({"success": True, "data": rows})
 
 
 def add_word(group_id):
-    """POST /api/groups/<group_id>/words   body: {"word_text": "..."}"""
+    """Adds a specific word to an existing word group."""
+    # Parse the incoming JSON body to retrieve the word text to add
     body = request.get_json(force=True, silent=True) or {}
     word_text = (body.get("word_text") or "").strip()
     if not word_text:
-        return jsonify({"success": False, "error": "חובה לספק word_text"}), 400
+        return jsonify({"success": False, "error": "word_text is required"}), 400
 
+    # Open a database connection and cursor to add the word to the group and commit changes
     with get_cursor() as (connection, cursor):
         gps.add_word_to_group(cursor, group_id, word_text)
         connection.commit()
@@ -44,12 +49,14 @@ def add_word(group_id):
 
 
 def remove_word(group_id):
-    """POST /api/groups/<group_id>/words/remove   body: {"word_text": "..."}"""
+    """Removes a specific word from an existing word group."""
+    # Parse the incoming JSON body to retrieve the word text to remove
     body = request.get_json(force=True, silent=True) or {}
     word_text = (body.get("word_text") or "").strip()
     if not word_text:
-        return jsonify({"success": False, "error": "חובה לספק word_text"}), 400
+        return jsonify({"success": False, "error": "word_text is required"}), 400
 
+    # Open a database connection and cursor to remove the word from the group and commit changes
     with get_cursor() as (connection, cursor):
         gps.remove_word_from_group(cursor, group_id, word_text)
         connection.commit()
@@ -57,16 +64,20 @@ def remove_word(group_id):
 
 
 def list_words_in_group(group_id):
-    """GET /api/groups/<group_id>/words"""
+    """Retrieves all words belonging to a specific group ID."""
+    # Open a database cursor to query the list of words contained within the group
     with get_cursor() as (connection, cursor):
         rows = gps.list_words_in_group(cursor, group_id)
     return jsonify({"success": True, "data": rows})
 
 
 def group_index(group_id):
-    """GET /api/groups/<group_id>/index?certificate_id=..."""
+    """Retrieves the index positions of all words in a group, optionally filtered by certificate ID."""
+    # Parse the optional certificate_id query parameter into an integer if provided
     certificate_id = request.args.get("certificate_id")
     certificate_id = int(certificate_id) if certificate_id else None
+    
+    # Open a database cursor to compute the group index positions
     with get_cursor() as (connection, cursor):
         rows = gps.get_group_index(cursor, group_id, certificate_id=certificate_id)
     return jsonify({"success": True, "data": rows})

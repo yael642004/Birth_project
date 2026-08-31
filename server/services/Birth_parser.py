@@ -1,5 +1,16 @@
-import oracledb
+"""
+This service is responsible for parsing birth certificate text files, validating 
+their data structures, handling data normalization, and loading records into the Oracle database.
 
+It includes:
+  1. Structured data models (dataclasses) mapping to database schemas.
+  2. Regular expression definitions for parsing text entities.
+  3. Structural and text-hierarchy parsing functions.
+  4. Database upsert helpers and duplicate detection mechanisms.
+  5. Batch directory processing for inbox, processed, and error states.
+"""
+
+import oracledb
 import re
 import sys
 import os
@@ -10,12 +21,11 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 
 
-# ======================================================================
-# 1. STRUCTURED DATA MODEL  (maps directly onto your tables)
-# ======================================================================
+# 1. STRUCTURED DATA MODEL (maps directly onto database tables)
 
 @dataclass
 class ParsedCertificate:
+    """Represents the parsed fields of an individual birth certificate document[cite: 1]."""
     hospital_name_he: Optional[str] = None
     hospital_name_en: Optional[str] = None
     city: Optional[str] = None
@@ -44,9 +54,7 @@ class ParsedCertificate:
         )
 
 
-# ======================================================================
 # 2. REGEX PATTERNS
-# ======================================================================
 
 HE = "\u05D0-\u05EA"
 
@@ -67,11 +75,19 @@ HEBREW_NAME_PATTERN = re.compile(rf"[{HE}]+(?:[\-\s]+[{HE}]+)+")
 DMY_FORMAT = "%d/%m/%Y"
 
 
-# ======================================================================
 # 3. STRUCTURED-FIELD PARSING
-# ======================================================================
 
 def parse_structured(lines: List[str]) -> ParsedCertificate:
+    """
+    Parses raw lines of text from a certificate file and extracts key metadata fields
+    using regular expressions.
+    
+    Args:
+        lines (List[str]): List of strings representing lines in the certificate file.
+        
+    Returns:
+        ParsedCertificate: Populated dataclass containing extracted metadata fields[cite: 1].
+    """
     full_text = "\n".join(lines)
     c = ParsedCertificate(raw_text=full_text)
 
@@ -141,12 +157,11 @@ def parse_structured(lines: List[str]) -> ParsedCertificate:
     return c
 
 
-# ======================================================================
 # 4. TEXT-STRUCTURE PARSING
-# ======================================================================
 
 @dataclass
 class ParsedWord:
+    """Represents an individual tokenized word with position metrics[cite: 1]."""
     text: str
     normalized: str
     position: int
@@ -155,6 +170,7 @@ class ParsedWord:
 
 @dataclass
 class ParsedSentence:
+    """Represents a sentence composed of words within defined line boundaries[cite: 1]."""
     sentence_num: int
     start_line: int
     end_line: int
@@ -163,6 +179,7 @@ class ParsedSentence:
 
 @dataclass
 class ParsedParagraph:
+    """Represents a structural paragraph grouping multiple sentences[cite: 1]."""
     paragraph_num: int
     start_line: int
     end_line: int
@@ -170,6 +187,7 @@ class ParsedParagraph:
 
 
 def split_sentences(text: str) -> List[str]:
+    """Splits a block of text into distinct sentences based on punctuation markers[cite: 1]."""
     _SENTENCE_BOUNDARY = re.compile(rf"([.!?])\s+(?=[A-Z{HE}])|([.!?])$")
     sentences = []
     last = 0
@@ -182,13 +200,10 @@ def split_sentences(text: str) -> List[str]:
 
 
 def tokenize_words(sentence_text: str) -> List[str]:
-    # תאריך (DD/MM/YYYY) ושעה (HH:MM) נלכדים כטוקן אחד שלם, *לפני*
-    # החלופה הכללית של מספרים בודדים - אחרת "02/01/2024" היה מתפרק
-    # לשלוש מילים נפרדות ("02", "01", "2024"), ו-"08:45" לשתיים
-    # ("08", "45"). כיוון שמשחזרים את הטקסט מהאינדקס בלבד (מילים
-    # מחוברות ברווח, בלי הפרדות המקור), פיצול כזה גורם לאובדן ה-"/"
-    # וה-":" בתצוגת "מסמך מלא" - ולא ניתן להשלים אותם בדיעבד כי אין
-    # שום עמודה שזוכרת איזה מפריד היה בין שני מספרים.
+    """
+    Tokenizes a sentence string into individual words or standard formatted entities 
+    (such as dates and times)[cite: 1].
+    """
     _WORD_TOKEN = re.compile(
         r"\d{1,2}/\d{1,2}/\d{2,4}"
         r"|\d{1,2}:\d{2}"
@@ -199,10 +214,15 @@ def tokenize_words(sentence_text: str) -> List[str]:
 
 
 def normalize(word: str) -> str:
+    """Normalizes word text for consistent indexing (lowercase conversion)[cite: 1]."""
     return word.lower()
 
 
 def build_text_hierarchy(lines: List[str]) -> List[ParsedParagraph]:
+    """
+    Constructs a complete hierarchical layout of paragraphs, sentences, and words 
+    from the text lines of a certificate[cite: 1].
+    """
     title_idx = -1
     birth_date_idx = -1
 
@@ -267,11 +287,10 @@ def build_text_hierarchy(lines: List[str]) -> List[ParsedParagraph]:
     return [p for p in paragraphs_dict.values() if p.sentences]
 
 
-# ======================================================================
 # 5. UPSERT HELPERS
-# ======================================================================
 
 def get_or_create_hospital(cursor, name: Optional[str], city: Optional[str]) -> int:
+    """Retrieves an existing hospital ID or inserts a new hospital record[cite: 1]."""
     cursor.execute(
         """
         SELECT HOSPITAL_ID FROM HOSPITAL
@@ -296,6 +315,7 @@ def get_or_create_hospital(cursor, name: Optional[str], city: Optional[str]) -> 
 
 
 def get_or_create_staff(cursor, full_name: Optional[str]) -> int:
+    """Retrieves an existing staff member ID or inserts a new staff record[cite: 1]."""
     cursor.execute(
         "SELECT STAFF_ID FROM STAFF WHERE NVL(FULL_NAME, '~') = NVL(:1, '~')",
         [full_name],
@@ -318,6 +338,7 @@ def get_or_create_staff(cursor, full_name: Optional[str]) -> int:
 
 def get_or_create_mother(cursor, mother_id: int, full_name: Optional[str],
                           hospitalization_id: Optional[int]) -> int:
+    """Retrieves an existing mother ID or inserts a new mother record[cite: 1]."""
     cursor.execute("SELECT MOTHER_ID FROM MOTHER WHERE MOTHER_ID = :1", [mother_id])
     row = cursor.fetchone()
     if row:
@@ -335,29 +356,14 @@ def get_or_create_mother(cursor, mother_id: int, full_name: Optional[str],
 
 def is_duplicate_certificate(cursor, cert: ParsedCertificate) -> Dict[str, Any]:
     """
-    מוודאת שכל שדות החובה קיימים ושהנתונים תקינים (כולל אורכים מדויקים:
-    ת.ז אמא/ילוד = 9 ספרות בדיוק, מספר אשפוז = 8 ספרות בדיוק).
-
-    בדיקת הכפילות/תקינות מתייחסת לת.ז הילוד כמפתח הקובע, כי הוא ה-
-    PRIMARY KEY של טבלת NEWBORN (ולא ניתן ששני ילודים שונים יחלקו אותה
-    ת.ז), ומשווה אותו מול ת.ז האם שכבר משויכת אליו במסד הנתונים (אם יש):
-
-      1. ת.ז ילוד כבר קיימת במערכת + משויכת לאותה ת.ז אמא בדיוק
-         -> כפילות אמיתית (אותה תעודה נטענה כבר) -> "duplicate", מדלגים.
-      2. ת.ז ילוד כבר קיימת במערכת, אבל משויכת לת.ז אמא *אחרת*
-         -> נתונים לא עקביים (לא יכול להיות אותו ילוד עם שתי אמהות
-         שונות) -> "error", לא נטען ולא מדלגים בשקט.
-      3. ת.ז אמא כבר קיימת במערכת, אבל ת.ז הילוד חדשה
-         -> תקין לגמרי (לאותה אמא יכולות להיות כמה לידות/ילדים שונים)
-         -> ממשיכים רגיל; get_or_create_mother ישתמש ברשומת האם הקיימת.
+    Validates mandatory field presence, exact lengths, and database uniqueness rules 
+    for a given certificate instance[cite: 1].
     """
-    # 1. בדיקת קיום שדות חובה
     if not cert.admission_number:
         return {"status": "error", "message": "מסמך לא תקין: חסר מספר אשפוז"}
     if not cert.mother_id_number or not cert.newborn_id_number:
         return {"status": "error", "message": "מסמך לא תקין: חסרה תעודת זהות של האם או הילוד"}
 
-    # 2. בדיקת אורך תקין: תעודות זהות (בדיוק 9 ספרות) ומספר אשפוז (בדיוק 8 ספרות)
     if len(cert.mother_id_number) != 9:
         return {"status": "error", "message": f"מסמך לא תקין: תעודת הזהות של האם ({cert.mother_id_number}) אינה באורך 9 ספרות."}
     if len(cert.newborn_id_number) != 9:
@@ -365,7 +371,6 @@ def is_duplicate_certificate(cursor, cert: ParsedCertificate) -> Dict[str, Any]:
     if len(cert.admission_number) != 8:
         return {"status": "error", "message": f"מסמך לא תקין: מספר האשפוז ({cert.admission_number}) אינו באורך 8 ספרות."}
 
-    # 3. המרה למספרים ובדיקת תקינות (לוודא שאין אותיות או תווים מוזרים)
     try:
         mother_id = int(cert.mother_id_number)
         newborn_id = int(cert.newborn_id_number)
@@ -373,7 +378,6 @@ def is_duplicate_certificate(cursor, cert: ParsedCertificate) -> Dict[str, Any]:
     except ValueError:
         return {"status": "error", "message": "מסמך לא תקין: מספרי ת.ז או אשפוז חייבים להכיל ספרות בלבד"}
 
-    # 4. בדיקת ת.ז הילוד מול מה שכבר קיים במערכת (ראו כלל 1/2 בתיעוד למעלה)
     cursor.execute("SELECT MOTHER_ID FROM NEWBORN WHERE NEWBORN_ID = :1", [newborn_id])
     row = cursor.fetchone()
     if row:
@@ -389,8 +393,6 @@ def is_duplicate_certificate(cursor, cert: ParsedCertificate) -> Dict[str, Any]:
             ),
         }
 
-    # 5. ת.ז האם עשויה כבר להיות קיימת (לידה נוספת לאותה אם) - זה תקין,
-    #    לא נבדק כאן כלל: get_or_create_mother ישתמש ברשומה הקיימת.
     return {
         "status": "ok",
         "mother_id": mother_id,
@@ -398,29 +400,12 @@ def is_duplicate_certificate(cursor, cert: ParsedCertificate) -> Dict[str, Any]:
         "admission_num": admission_num,
     }
 
-# ======================================================================
-# 6. שירות טעינה יחיד למסמך בודד - "טעינת מסמכים" (הפונקציה הראשונה
-#    ברשימת השירותים הנדרשים באפיון). מחולצת החוצה כדי שאפשר לקרוא לה
-#    גם מ-main() (טעינת אצווה על תיקייה שלמה) וגם מ-cli_ui.py (טעינת
-#    מסמך בודד/תיקייה מתוך הממשק האינטראקטיבי עצמו) - בלי לשכפל קוד.
-#
-#    מחזירה dict עם תוצאת הטעינה: הצלחה/כפילות/שגיאה, ומידע רלוונטי,
-#    כדי שכל קורא (CLI batch או UI אינטראקטיבי) יציג את התוצאה בסגנון
-#    המתאים לו.
-# ======================================================================
+# 6. SINGLE CERTIFICATE FILE LOADER SERVICE
 
 def load_certificate_file(connection, cursor, file_path: str) -> Dict[str, Any]:
     """
-    טוען קובץ תעודת לידה בודד למסד הנתונים: קורא, מפרסר, בודק כפילות,
-    ואם לא כפילות - מכניס לכל הטבלאות (כולל פירוק לפסקאות/משפטים/
-    מילים) ומבצע commit. במקרה של שגיאה - מבצע rollback ומחזיר את
-    השגיאה בלי להעלות חריגה (כך שקריאה על תיקייה שלמה יכולה להמשיך
-    לקובץ הבא).
-
-    מחזירה dict אחד מתוך שלוש הצורות:
-      {"status": "success", "certificate_id": ..., "words_inserted": ...}
-      {"status": "duplicate"}
-      {"status": "error", "message": "..."}
+    Loads an individual certificate text file into the database, handling parsing, 
+    duplicate validation, hierarchical text token mapping, and transaction commitment[cite: 1].
     """
     filename = os.path.basename(file_path)
     try:
@@ -431,14 +416,12 @@ def load_certificate_file(connection, cursor, file_path: str) -> Dict[str, Any]:
         cert.file_path = filename
         hierarchy = build_text_hierarchy(lines)
 
-        # ביצוע בדיקות תקינות וכפילות מורחבות
         validation = is_duplicate_certificate(cursor, cert)        
         if validation["status"] == "error":
             return {"status": "error", "message": validation["message"]}
         if validation["status"] == "duplicate":
             return {"status": "duplicate"}
             
-        # משיכת הנתונים המאומתים
         mother_id = validation["mother_id"]
         newborn_id = validation["newborn_id"]
         admission_num = validation["admission_num"]
@@ -525,7 +508,6 @@ def load_certificate_file(connection, cursor, file_path: str) -> Dict[str, Any]:
         connection.rollback()
         error_msg = str(e)
         
-        # תרגום שגיאות פייתון ואורקל נפוצות לעברית ברורה
         if "ORA-00001" in error_msg:
             error_msg = "שגיאה: קובץ בשם הזה כבר קיים במערכת (או שיש נתון כפול אחר)."
         elif "takes" in error_msg and "positional arguments" in error_msg:
@@ -535,17 +517,18 @@ def load_certificate_file(connection, cursor, file_path: str) -> Dict[str, Any]:
         elif "No such file or directory" in error_msg:
             error_msg = "שגיאה: הקובץ לא נמצא בנתיב המבוקש."
         else:
-            # עטיפת השגיאה בטקסט עברי כדי שהכיווניות בממשק תשמר מימין לשמאל
             error_msg = f"שגיאת מערכת כללית: {error_msg}"
             
         return {"status": "error", "message": error_msg}
 
-# ======================================================================
-# 7. MAIN - BATCH PROCESSING (ניהול אוטומטי מבוסס תיקיות)
-# ======================================================================
+
+# 7. MAIN - BATCH PROCESSING (Automated folder-based management)
+
 def main():
-    # הקובץ עבר לתוך server/services/, אז תיקיית ה-data של הפרויקט
-    # (server/data) נמצאת רמה אחת מעל התיקייה הנוכחית
+    """
+    Executes batch processing for all text certificate files found inside the inbox directory,
+    routing them to processed or error folders based on the transaction outcome[cite: 1].
+    """
     SERVICES_DIR = os.path.dirname(os.path.abspath(__file__))
     SERVER_DIR = os.path.dirname(SERVICES_DIR)
     DATA_DIR = os.path.join(SERVER_DIR, "data")
@@ -563,10 +546,8 @@ def main():
         print(f"אין קבצי תעודות חדשים בתיקיית ההמתנה: {INBOX}")
         return
 
-    print(f"📂 נמצאו {len(txt_files)} קבצים חדשים ב-inbox. מתחיל בעיבוד...")
+    print(f" נמצאו {len(txt_files)} קבצים חדשים ב-inbox. מתחיל בעיבוד...")
 
-    # פרטי החיבור נטענים מ-server/.env (ראו server/config/db.py) ולא
-    # כתובים כאן בקוד - כדי שלא יהיה סוד קשיח בתוך קובץ שעלול לעלות ל-git
     from server.config.db import DB_USER, DB_PASSWORD, DB_DSN
 
     success_count = duplicate_count = error_count = 0
@@ -579,25 +560,25 @@ def main():
 
                 for file_path in txt_files:
                     filename = os.path.basename(file_path)
-                    print(f"📄 מעבד: {filename}...", end=" ")
+                    print(f" מעבד: {filename}...", end=" ")
 
                     result = load_certificate_file(connection, cursor, file_path)
 
                     if result["status"] == "success":
                         success_count += 1
                         shutil.move(file_path, os.path.join(PROCESSED, filename))
-                        print(f"✅ הצליח! ({result['words_inserted']} מילים) -> הועבר ל-processed")
+                        print(f" הצליח! ({result['words_inserted']} מילים) -> הועבר ל-processed")
                     elif result["status"] == "duplicate":
                         duplicate_count += 1
                         shutil.move(file_path, os.path.join(PROCESSED, filename))
-                        print("⚠️ כפילות (דולג) -> הועבר ל-processed")
+                        print(" כפילות (דולג)-processed")
                     else:
                         error_count += 1
                         shutil.move(file_path, os.path.join(ERRORS, filename))
-                        print(f"❌ נכשל: {result['message']} -> הועבר ל-errors")
+                        print(f" נכשל: {result['message']} -> הועבר ל-errors")
 
                 print("-" * 40)
-                print("📊 סיכום הריצה:")
+                print("סיכום הריצה:")
                 print(f"הוכנסו בהצלחה: {success_count}")
                 print(f"כפילויות (הועברו ל-processed): {duplicate_count}")
                 print(f"שגיאות (הועברו ל-errors): {error_count}")

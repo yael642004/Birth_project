@@ -1,22 +1,18 @@
 """
-server/services/tuning_service.py
-===================================
-מימוש מלא של נושא הכוונון (הנושא המיוחד של הפרויקט) דרך הממשק בלבד,
-בלי שום צורך להריץ SQL*Plus חיצוני:
+Complete implementation of tuning features directly through the interface,
+eliminating any need to run external SQL*Plus:
 
-  1. חמישה תרחישי השוואה, אחד לכל אינדקס שהוגדר בסכימה (ראו
-     Tabels_script.sql) - עם רמז שכופה סריקה מלאה מול רמז שמכוון
-     לאינדקס, כולל תוכנית ביצוע אמיתית (EXPLAIN PLAN / DBMS_XPLAN)
-     כדי לראות בפועל TABLE ACCESS FULL מול INDEX RANGE SCAN.
-  2. הדגמה מלאה עם נפח נתונים גדול (50,000 שורות סינתטיות) ומחיקה/
-     בנייה מחדש בפועל של אינדקס אמיתי - בדיוק מה ש-tuning_demo.sql
-     עושה, רק כפתור אחד בממשק. עטופה ב-try/finally שמבטיח שהנתונים
-     הסינתטיים תמיד יימחקו והאינדקס תמיד יחזור למקומו, גם אם קורית
-     שגיאה באמצע - ה-DB אף פעם לא נשאר פגוע.
-  3. תיקון קבוע: יצירת האינדקס החסר על WORDS(NORMALIZED_TEXT) - כל
-     שאילתת חיפוש מילה בממשק מסננת לפי NORMALIZED_TEXT, אבל האינדקס
-     היחיד שהוגדר בסכימה הוא על WORD_TEXT, ולכן הוא לא משרת אף שאילתה
-     אמיתית. זו לא הדגמה זמנית - זה שיפור אמיתי וקבוע לסכימה.
+  1. Five comparison scenarios, one for each index defined in the schema
+     (see Tabels_script.sql) - comparing full table scan hints against index hints,
+     including actual execution plans (EXPLAIN PLAN / DBMS_XPLAN) to show
+     TABLE ACCESS FULL versus INDEX RANGE SCAN.
+  2. Full demonstration with a large volume of data (50,000 synthetic rows)
+     and actual dropping/rebuilding of a real index - replicating tuning_demo.sql
+     via a single interface button. Wrapped in a try/finally block ensuring
+     synthetic data is always deleted and the index is restored, even if errors occur.
+  3. Permanent fix: creation of the missing index on WORDS(NORMALIZED_TEXT) -
+     every word search query filters by NORMALIZED_TEXT, but the schema only defined
+     an index on WORD_TEXT, rendering it unused by actual queries.
 """
 
 import time
@@ -36,15 +32,17 @@ _OPERATION_HE = {
 
 
 def _translate_operation(op: str) -> str:
+    """Translates database execution plan operation names into Hebrew."""
     return _OPERATION_HE.get(op.strip(), op.strip())
 
 
 def _parse_plan_rows(lines):
+    """Parses raw DBMS_XPLAN text output into a structured list of dictionaries."""
     rows = []
     for line in lines:
         line = line.strip()
         if not line.startswith("|"):
-            continue  # מדלג על "Plan hash value", קווי מפריד וכותרות
+            continue  # Skips plan hash values, dividers, and headers
         cells = [c.strip() for c in line.strip("|").split("|")]
         if len(cells) < 4 or cells[0] == "Id":
             continue
@@ -59,7 +57,7 @@ def _parse_plan_rows(lines):
 
 
 def _explain_plan(cursor, query: str, params):
-    """מריצה EXPLAIN PLAN FOR ומחזירה רשימת שורות מפורסרות וברורות (בלי hash/קווים)."""
+    """Runs an EXPLAIN PLAN FOR statement and returns parsed, clear plan rows."""
     plan_id = f"tuning_{int(time.time() * 1000)}"
     cursor.execute(f"EXPLAIN PLAN SET STATEMENT_ID = '{plan_id}' FOR {query}", params)
     cursor.execute(
@@ -70,7 +68,9 @@ def _explain_plan(cursor, query: str, params):
     cursor.execute("DELETE FROM PLAN_TABLE WHERE STATEMENT_ID = :1", [plan_id])
     return _parse_plan_rows(lines)
 
+
 def _time_query(cursor, query: str, params, repeats: int = 20) -> float:
+    """Measures execution time for a given query over a specified number of repetitions."""
     start = time.perf_counter()
     for _ in range(repeats):
         cursor.execute(query, params)
@@ -79,6 +79,7 @@ def _time_query(cursor, query: str, params, repeats: int = 20) -> float:
 
 
 def _compare(cursor, base_query: str, params, full_hint: str, index_hint: str, repeats: int = 20) -> Dict[str, Any]:
+    """Compares performance and execution plans between a full scan hint and an index hint."""
     full_query = base_query.replace("SELECT ", f"SELECT /*+ {full_hint} */ ", 1)
     index_query = base_query.replace("SELECT ", f"SELECT /*+ {index_hint} */ ", 1)
 
@@ -97,13 +98,10 @@ def _compare(cursor, base_query: str, params, full_hint: str, index_hint: str, r
         "index_plan": index_plan,
     }
 
-
-# ======================================================================
-# תרחישים - אחד לכל אינדקס בסכימה
-# ======================================================================
+# Scenarios - One for each index in the schema
 
 def compare_word_cert(cursor) -> Dict[str, Any]:
-    """IDX_WO_WORD_CERT - חיפוש מילה בתוך תעודה ספציפית (הקשר מילה / אינדקס מילה)."""
+    """IDX_WO_WORD_CERT - Word search within a specific certificate."""
     cursor.execute("SELECT WORD_ID FROM WORDS FETCH FIRST 1 ROWS ONLY")
     word_row = cursor.fetchone()
     cursor.execute("SELECT CERTIFICATE_ID FROM BIRTH_CERTIFICATE FETCH FIRST 1 ROWS ONLY")
@@ -126,7 +124,7 @@ def compare_word_cert(cursor) -> Dict[str, Any]:
 
 
 def compare_line_page(cursor) -> Dict[str, Any]:
-    """IDX_WO_LINE_PAGE - איתור מילה לפי שורה ועמוד בתוך תעודה."""
+    """IDX_WO_LINE_PAGE - Locating a word by line and page inside a certificate."""
     cursor.execute(
         "SELECT CERTIFICATE_ID, LINE_NUM, PAGE_NUM FROM WORD_OCCURRENCE "
         "WHERE LINE_NUM IS NOT NULL AND PAGE_NUM IS NOT NULL FETCH FIRST 1 ROWS ONLY"
@@ -150,7 +148,7 @@ def compare_line_page(cursor) -> Dict[str, Any]:
 
 
 def compare_sent_para(cursor) -> Dict[str, Any]:
-    """IDX_WO_SENT_PARA - איתור מילה לפי משפט ופסקה בתוך תעודה."""
+    """IDX_WO_SENT_PARA - Locating a word by sentence and paragraph inside a certificate."""
     cursor.execute(
         "SELECT CERTIFICATE_ID, SENTENCE_NUM, PARAGRAPH_NUM FROM WORD_OCCURRENCE "
         "WHERE SENTENCE_NUM IS NOT NULL AND PARAGRAPH_NUM IS NOT NULL FETCH FIRST 1 ROWS ONLY"
@@ -174,7 +172,7 @@ def compare_sent_para(cursor) -> Dict[str, Any]:
 
 
 def compare_cert_date(cursor) -> Dict[str, Any]:
-    """IDX_CERT_DATE - חיפוש תעודות לפי תאריך הנפקה."""
+    """IDX_CERT_DATE - Searching certificates by issue date."""
     cursor.execute("SELECT ISSUE_DATE FROM BIRTH_CERTIFICATE FETCH FIRST 1 ROWS ONLY")
     row = cursor.fetchone()
     if not row:
@@ -190,10 +188,11 @@ def compare_cert_date(cursor) -> Dict[str, Any]:
     })
     return result
 
+
 def compare_hospital_join(cursor) -> Dict[str, Any]:
     """
-    IDX_CERT_HOSPITAL - ה-JOIN בין BIRTH_CERTIFICATE ל-HOSPITAL, שמופעל
-    בכל חיפוש תעודות המסונן לפי שם בית חולים או עיר (search_certificates).
+    IDX_CERT_HOSPITAL - JOIN between BIRTH_CERTIFICATE and HOSPITAL, triggered
+    in every certificate search filtered by hospital name or city.
     """
     cursor.execute("SELECT HOSPITAL_ID FROM HOSPITAL FETCH FIRST 1 ROWS ONLY")
     row = cursor.fetchone()
@@ -219,23 +218,17 @@ SCENARIOS = {
     "hospital_join": compare_hospital_join
 }
 
-
-# ======================================================================
-# הדגמה מלאה: נפח נתונים גדול + מחיקה/בנייה מחדש בפועל של אינדקס אמיתי
-# ======================================================================
+# Full Demo: Large data volume and actual drop/rebuild of a real index
 
 SYNTHETIC_MARKER = 9000001
 SYNTHETIC_COUNT = 50000
 
-
 def run_full_demo(connection, cursor) -> Dict[str, Any]:
     """
-    בדיוק מה ש-tuning_demo.sql עושה, כפתור אחד בממשק: מוסיפה 50,000
-    מופעים סינתטיים, מורידה את IDX_WO_WORD_CERT בפועל, מודדת זמן ריצה
-    ותוכנית ביצוע בלעדיו, בונה אותו מחדש, מודדת שוב, ומנקה הכל.
-
-    עטופה ב-try/finally: גם אם קורית שגיאה באמצע, הנתונים הסינתטיים
-    נמחקים והאינדקס תמיד חוזר למקומו בסוף - ה-DB אף פעם לא נשאר פגוע.
+    Replicates tuning_demo.sql functionality via a single interface action:
+    inserts 50,000 synthetic occurrences, drops IDX_WO_WORD_CERT, measures execution
+    time and plan without it, rebuilds it, measures again, and cleans up.
+    Safeguarded with try/finally to guarantee data cleanup and index restoration.
     """
     cursor.execute("SELECT WORD_ID FROM WORDS FETCH FIRST 1 ROWS ONLY")
     word_row = cursor.fetchone()
@@ -262,7 +255,7 @@ def run_full_demo(connection, cursor) -> Dict[str, Any]:
             """INSERT INTO WORD_OCCURRENCE
                    (CERTIFICATE_ID, SENTENCE_ID, PARAGRAPH_ID, WORD_ID,
                     WORD_POSITION, LINE_NUM, PAGE_NUM, SENTENCE_NUM, PARAGRAPH_NUM)
-               VALUES (:cert_id, :sent_id, :para_id, :word_id, :pos, 1, 1, 1, 1)""",
+                VALUES (:cert_id, :sent_id, :para_id, :word_id, :pos, 1, 1, 1, 1)""",
             rows,
         )
         connection.commit()

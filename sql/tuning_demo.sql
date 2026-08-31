@@ -1,30 +1,25 @@
--- ======================================================================
--- tuning_demo.sql
--- ======================================================================
--- הנושא המיוחד הנדרש בפרויקט: "כוונון - התייחסות לביצועי המערכת".
--- מדגים השוואה ישירה של ביצועי שאילתה, עם ובלי אינדקס, כפי שנדרש
--- באפיון: "לתת הצגה השוואתית של ביצועי המערכת, עם ובלי ההיבטים
--- שיישמתם".
+-- Special project topic: "Tuning - System Performance Consideration".
+-- Demonstrates a direct comparison of query performance, with and without an index,
+-- as required by the specification: "Provide a comparative presentation of 
+-- system performance, with and without the aspects you implemented".
 --
--- השאילתה שנבחרה להדגמה: איתור כל המופעים של מילה מסוימת בתוך תעודה
--- ספציפית - זו בדיוק השאילתה שמאחורי get_word_index() ב-
--- query_service.py, ומשתמשת באינדקס IDX_WO_WORD_CERT על
+-- Selected query for demonstration: Locating all occurrences of a specific word 
+-- within a specific certificate - precisely the query behind get_word_index() 
+-- in query_service.py, utilizing the IDX_WO_WORD_CERT index on 
 -- WORD_OCCURRENCE(WORD_ID, CERTIFICATE_ID).
 --
--- הרצה: sqlplus concordance_user/הססמא שלנו@10.0.0.1:1521/XE @tuning_demo.sql
--- ======================================================================
+-- Execution: sqlplus concordance_user/our_password@10.0.0.1:1521/XE @tuning_demo.sql
 
 SET TIMING ON
 SET AUTOTRACE ON EXPLAIN STATISTICS
 SET LINESIZE 200
 SET PAGESIZE 100
 
--- ----------------------------------------------------------------------
--- שלב 0 (אופציונלי): הגדלת נפח הנתונים לצורך הדגמה משכנעת יותר.
--- הרצה חד-פעמית בלבד - מוסיף מופעי מילים סינתטיים (לא פוגע בנתונים
--- האמיתיים, ומוגדר בבירור כך שקל למחוק בסוף עם ה-DELETE שבתחתית).
--- ----------------------------------------------------------------------
-PROMPT === שלב 0: הגדלת נפח נתונים לצורך הדגמה (אופציונלי) ===
+-- Step 0 (Optional): Increase data volume for a more compelling demonstration.
+-- One-time execution only - adds synthetic word occurrences (does not affect 
+-- real data, and clearly structured for easy cleanup via DELETE at the bottom).
+
+PROMPT === Step 0: Increase data volume for tuning demonstration (Optional) ===
 
 DECLARE
     v_cert_id     NUMBER;
@@ -32,8 +27,8 @@ DECLARE
     v_para_id     NUMBER;
     v_sent_id     NUMBER;
 BEGIN
-    -- לוקחים תעודה, פסקה, משפט ומילה קיימים אמיתיים, ומשכפלים סביבם
-    -- הרבה מופעים סינתטיים כדי לדמות מאגר גדול יותר.
+    -- Takes an existing real certificate, paragraph, sentence, and word, 
+    -- and replicates synthetic occurrences around them to simulate a larger dataset.
     SELECT CERTIFICATE_ID INTO v_cert_id FROM BIRTH_CERTIFICATE FETCH FIRST 1 ROWS ONLY;
     SELECT PARAGRAPH_ID INTO v_para_id FROM PARAGRAPH_T WHERE CERTIFICATE_ID = v_cert_id FETCH FIRST 1 ROWS ONLY;
     SELECT SENTENCE_ID INTO v_sent_id FROM SENTENCE WHERE CERTIFICATE_ID = v_cert_id FETCH FIRST 1 ROWS ONLY;
@@ -49,14 +44,13 @@ BEGIN
         );
     END LOOP;
     COMMIT;
-    DBMS_OUTPUT.PUT_LINE('נוספו 50,000 מופעים סינתטיים לצורך הדגמת כוונון.');
+    DBMS_OUTPUT.PUT_LINE('Added 50,000 synthetic occurrences for tuning demonstration.');
 END;
 /
 
--- ----------------------------------------------------------------------
--- שלב 1: מסירים את האינדקס הרלוונטי, ומריצים את השאילתה "בלי אינדקס"
--- ----------------------------------------------------------------------
-PROMPT === שלב 1: השאילתה בלי אינדקס (Full Table Scan צפוי) ===
+-- Step 1: Drop the relevant index and execute the query "without an index"
+
+PROMPT === Step 1: Query without an index (Full Table Scan expected) ===
 
 DROP INDEX IDX_WO_WORD_CERT;
 
@@ -65,40 +59,36 @@ FROM WORD_OCCURRENCE wo
 WHERE wo.WORD_ID = (SELECT WORD_ID FROM WORDS FETCH FIRST 1 ROWS ONLY)
   AND wo.CERTIFICATE_ID = (SELECT CERTIFICATE_ID FROM BIRTH_CERTIFICATE FETCH FIRST 1 ROWS ONLY);
 
--- ----------------------------------------------------------------------
--- שלב 2: יוצרים מחדש את האינדקס, ומריצים בדיוק את אותה שאילתה שוב
--- ----------------------------------------------------------------------
-PROMPT === שלב 2: יוצרים מחדש את האינדקס ===
+-- Step 2: Recreate the index and execute the exact same query again
+
+PROMPT === Step 2: Recreating the index ===
 
 CREATE INDEX IDX_WO_WORD_CERT ON WORD_OCCURRENCE(WORD_ID, CERTIFICATE_ID);
 
-PROMPT === שלב 3: אותה שאילתה בדיוק, עם אינדקס (INDEX RANGE SCAN צפוי) ===
+PROMPT === Step 3: Exact same query, with an index (INDEX RANGE SCAN expected) ===
 
 SELECT wo.WORD_POSITION, wo.LINE_NUM, wo.SENTENCE_NUM, wo.PARAGRAPH_NUM
 FROM WORD_OCCURRENCE wo
 WHERE wo.WORD_ID = (SELECT WORD_ID FROM WORDS FETCH FIRST 1 ROWS ONLY)
   AND wo.CERTIFICATE_ID = (SELECT CERTIFICATE_ID FROM BIRTH_CERTIFICATE FETCH FIRST 1 ROWS ONLY);
 
--- ----------------------------------------------------------------------
--- מה לצפות לראות בהשוואה (למסמך הכתוב / למצגת):
---   שלב 1 (בלי אינדקס): TABLE ACCESS FULL על WORD_OCCURRENCE,
---     "consistent gets" גבוה משמעותית, וזמן ריצה גבוה יותר -
---     במיוחד בולט עכשיו עם 50,000 השורות הסינתטיות מהשלב הראשון.
---   שלב 3 (עם אינדקס): INDEX RANGE SCAN על IDX_WO_WORD_CERT ואז
---     TABLE ACCESS BY INDEX ROWID, עם "consistent gets" נמוך משמעותית
---     וזמן ריצה קצר בהרבה - למרות שהשאילתה זהה לחלוטין.
--- ----------------------------------------------------------------------
+-- What to expect in the comparison (for the written document / presentation):
+--   Step 1 (Without index): TABLE ACCESS FULL on WORD_OCCURRENCE,
+--     significantly higher "consistent gets", and higher execution time -
+--     especially prominent now with the 50,000 synthetic rows from Step 0.
+--   Step 3 (With index): INDEX RANGE SCAN on IDX_WO_WORD_CERT followed by
+--     TABLE ACCESS BY INDEX ROWID, with a significantly lower "consistent gets"
+--     and much faster execution time - despite the query being identical.
 
 SET AUTOTRACE OFF
 SET TIMING OFF
 
--- ----------------------------------------------------------------------
--- ניקוי: מחיקת הנתונים הסינתטיים שנוספו בשלב 0 (זיהוי לפי WORD_POSITION
--- החריג ששימש רק להדגמה הזו - 9,000,001 ומעלה)
--- ----------------------------------------------------------------------
-PROMPT === ניקוי נתוני ההדגמה ===
+-- Cleanup: Deleting the synthetic data added in Step 0 (identified by 
+-- the anomalous WORD_POSITION used exclusively for this demo - 9,000,001 and above)
+
+PROMPT === Cleaning up demo data ===
 
 DELETE FROM WORD_OCCURRENCE WHERE WORD_POSITION >= 9000001;
 COMMIT;
 
-PROMPT === הדגמת הכוונון הסתיימה ===
+PROMPT === Tuning demonstration completed ===

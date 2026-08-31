@@ -1,11 +1,8 @@
 """
-server/app.py
-==============
-נקודת הכניסה של השרת - המקבילה שלנו ל-server.js אצלם: יוצר את
-אפליקציית Flask, רושם את ה-Blueprint של ה-API תחת /api, ומפעיל את
-ה-watcher ברקע.
+Server entry point - creates the Flask application, registers the API blueprint
+under /api, and starts the background file watcher.
 
-הרצה (מתיקיית השורש של הפרויקט):
+Execution (from the project root directory):
     python -m server.app
 """
 
@@ -21,15 +18,19 @@ load_dotenv()
 
 
 def create_app():
+    """
+    Factory function to initialize and configure the Flask application instance.
+    Returns: Flask: The configured Flask application object.
+    """
     app = Flask(__name__)
-    CORS(app)  # מאפשר לקליינטים (כולל ה-Tkinter דרך requests) לקרוא ל-API
+    # Enables CORS to allow clients (including the Tkinter GUI via requests) to call the API
+    CORS(app)  
 
-    # קריטי: כברירת מחדל Flask ממיין מפתחות JSON בסדר אלפביתי
-    # (app.json.sort_keys = True), מה שמבטל בשקט כל סדר עמודות
-    # שנבחר בכוונה ב-SELECT (ראו query_service.py/group_phrase_service.py -
-    # OCCURRENCE_ID/CERTIFICATE_ID/GROUP_ID/PHRASE_ID/WORD_POSITION
-    # ראשונים בכוונה). בלי השורה הזו, ה-GUI תמיד יציג עמודות בסדר
-    # א'-ב' של שם השדה באנגלית, בלי קשר לסדר ה-SELECT בפועל.
+    # CRITICAL: By default, Flask sorts JSON keys alphabetically (app.json.sort_keys = True),
+    # which silently breaks any deliberate column ordering chosen in SELECT statements 
+    # (see query_service.py/group_phrase_service.py where IDs and positions are placed first intentionally).
+    # Without this line, the GUI would always display columns in alphabetical order by their English field names,
+    # regardless of the actual SELECT order.
     app.json.sort_keys = False
 
     app.register_blueprint(api_bp, url_prefix="/api")
@@ -37,12 +38,11 @@ def create_app():
     @app.errorhandler(Exception)
     def handle_unexpected_error(error):
         """
-        לכידה כללית לכל חריגה בלתי-צפויה שה-controllers לא תפסו
-        במפורש (קלט לא תקין שגרם ל-ValueError, בעיית חיבור לאורקל
-        וכו'). בלי זה, Flask מחזיר עמוד HTML של שגיאה (לא JSON) עם
-        קוד 500 - וה-client (api_client.py) לא יודע לפרש את זה,
-        ורואה רק "שגיאת תקשורת" כללית. עם ה-handler הזה, הלקוח
-        תמיד מקבל JSON תקין עם success=False והודעה קריאה.
+        Global error handler for any unexpected exceptions not explicitly caught by controllers
+        (such as invalid input causing ValueError, Oracle connection issues, etc.).
+        Without this, Flask returns an HTML error page (not JSON) with a 500 status code,
+        causing the client (api_client.py) to fail parsing and report a generic "communication error".
+        With this handler, the client always receives a valid JSON with success=False and a readable message.
         """
         return jsonify({"success": False, "error": str(error)}), 500
 

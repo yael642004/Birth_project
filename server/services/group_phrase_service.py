@@ -1,53 +1,51 @@
 """
-group_phrase_service.py
-========================
-שירותי "קבוצות מילים" ו"ביטויים לשוניים" - הדרישות הנוספות מהאפיון
-שטרם מומשו:
+Word groups and linguistic phrases services - additional requirements from the specification
+not yet implemented:
 
-  ▪ "מתן אפשרות למשתמש להגדיר קבוצות של מילים... ולהציג את המופעים
-     שלהן בטקסט"
-  ▪ "מתן אפשרות למשתמש לאחסן ביטויים לשוניים... 'ביטוי לשוני' הוא
-     בעצם רצף סדור של מלים... לחפש אם הוא נמצא בטקסט..."
-  ▪ "עבור קבוצת מילים שהוגדרה - אפשרות להציג אינדקס רק למילים
-     באותה קבוצה"
+  ▪ "Allowing the user to define groups of words... and display their occurrences in the text"
+  ▪ "Allowing the user to store linguistic phrases... a 'linguistic phrase' is basically
+     an ordered sequence of words... to search if it exists in the text..."
+  ▪ "For a defined word group - option to display an index only for words in that group"
 
-מבוסס על הטבלאות שכבר קיימות בסכימה: WORD_GROUP, GROUP_WORD,
-PHRASE, PHRASE_WORD, PHRASE_OCCURRENCE - ומשתמש ב-WORD_OCCURRENCE
-הקיים (מהפרסר) כדי לזהות איפה מילות הקבוצה/הביטוי מופיעות בפועל,
-בלי לסרוק טקסט מחדש.
+Based on tables already existing in the schema: WORD_GROUP, GROUP_WORD,
+PHRASE, PHRASE_WORD, PHRASE_OCCURRENCE - and uses the existing
+WORD_OCCURRENCE (from the parser) to identify where group words/phrases actually appear,
+without rescanning text.
 """
 
 import oracledb
 from typing import Optional, List, Dict, Any
 
-# שימוש חוזר ב-helper שממיר שורות ל-dict-ים ומעצב תאריכים (DD/MM/YYYY
-# במקום ברירת המחדל המכוערת של Flask ל-datetime), כדי לא לשכפל אותו כאן
+# Reusing the helper that converts rows to dicts and formats dates (DD/MM/YYYY
+# instead of Flask's ugly default for datetime), to avoid duplicating it here
 from server.services.query_service import _rows_to_dicts
 
-# משתמשים באותה טוקניזציה בדיוק שהפרסר משתמש בה, כדי שביטוי מרובה-
-# מילים יפורק בדיוק לאותם טוקנים שכבר נמצאים בטבלת WORDS (ולא ניצור
-# בטעות "מילה" חדשה שלא תואמת את מה שכבר נטען).
+# Using the exact same tokenization that the parser uses, so that a multi-word
+# phrase is broken down into the exact same tokens already in the WORDS table (preventing
+# the accidental creation of a new "word" that doesn't match what was already loaded).
 from server.services.Birth_parser import tokenize_words, normalize
 
-
-# ======================================================================
-# עזר משותף: get-or-create למילה בודדת (לפי טקסט חופשי, לא רק מהפרסר)
-# ======================================================================
+# Shared helper: get-or-create for a single word (by free text, not just from parser)
 
 def get_existing_word(cursor, word_text: str) -> int:
-    """מוודא שהמילה אכן קיימת במאגר התעודות. אם לא, זורק שגיאה שעוצרת את הפעולה."""
+    """Ensures the word actually exists in the certificates repository. If not, raises an error that halts the operation."""
     normalized = normalize(word_text)
     cursor.execute("SELECT WORD_ID FROM WORDS WHERE NORMALIZED_TEXT = :1", [normalized])
     row = cursor.fetchone()
     if not row:
-        raise ValueError(f"המילה '{word_text}' לא קיימת במאגר. ניתן להשתמש רק במילים המופיעות בתעודות הלידה.")
+        raise ValueError(f"The word '{word_text}' does not exist in the repository. Only words appearing in birth certificates can be used.")
     return row[0]
 
-# ======================================================================
-# 1. קבוצות מילים - CRUD
-# ======================================================================
+# 1. Word Groups - CRUD
 
 def create_word_group(cursor, group_name: str, description: Optional[str] = None) -> int:
+    """
+    Creates a new word group in the database and returns its assigned ID.
+    Args: cursor: Database cursor object.
+        group_name (str): The name of the word group.
+        description (Optional[str]): An optional description of the group.
+    Returns:  int: The unique identifier (GROUP_ID) of the newly created word group.
+    """
     group_id_var = cursor.var(int)
     cursor.execute(
         """
@@ -60,7 +58,13 @@ def create_word_group(cursor, group_name: str, description: Optional[str] = None
     return group_id_var.getvalue()[0]
 
 def add_word_to_group(cursor, group_id: int, word_text: str) -> None:
-    # כאן אנו דורשים שהמילה תהיה קיימת. אם לא - תיזרק השגיאה מ-get_existing_word
+    """
+    Adds a specified word to an existing word group. Validates that the word exists first.
+    Args: cursor: Database cursor object.
+        group_id (int): The ID of the target word group.
+        word_text (str): The textual representation of the word to add.
+    """
+    # Here we require the word to exist. If not - the error from get_existing_word will be raised
     word_id = get_existing_word(cursor, word_text)
     
     cursor.execute(
@@ -68,7 +72,7 @@ def add_word_to_group(cursor, group_id: int, word_text: str) -> None:
         [group_id, word_id],
     )
     if cursor.fetchone():
-        return  # כבר קיים בקבוצה
+        return  # Already exists in the group
 
     cursor.execute(
         "INSERT INTO GROUP_WORD (GROUP_ID, WORD_ID) VALUES (:1, :2)",
@@ -76,6 +80,12 @@ def add_word_to_group(cursor, group_id: int, word_text: str) -> None:
     )
 
 def remove_word_from_group(cursor, group_id: int, word_text: str) -> None:
+    """
+    Removes a word from a specific word group based on its normalized text.
+    Args: cursor: Database cursor object.
+        group_id (int): The ID of the word group.
+        word_text (str): The word text to remove.
+    """
     normalized = normalize(word_text)
     cursor.execute(
         """
@@ -87,6 +97,11 @@ def remove_word_from_group(cursor, group_id: int, word_text: str) -> None:
     )
 
 def list_word_groups(cursor) -> List[Dict[str, Any]]:
+    """
+    Retrieves all word groups along with their associated word counts.
+    Args:cursor: Database cursor object.
+    Returns: List[Dict[str, Any]]: A list of dictionaries representing the word groups.
+    """
     cursor.execute("""
         SELECT wg.GROUP_ID, wg.GROUP_NAME, wg.DESCRIPTION, COUNT(gw.WORD_ID) AS WORD_COUNT
         FROM WORD_GROUP wg
@@ -97,6 +112,12 @@ def list_word_groups(cursor) -> List[Dict[str, Any]]:
     return _rows_to_dicts(cursor)
 
 def list_words_in_group(cursor, group_id: int) -> List[Dict[str, Any]]:
+    """
+    Retrieves all individual words belonging to a specified group ID.
+    Args: cursor: Database cursor object.
+        group_id (int): The ID of the word group.   
+    Returns: List[Dict[str, Any]]: A list of dictionaries containing word details.
+    """
     cursor.execute("""
         SELECT w.WORD_ID, w.WORD_TEXT, w.NORMALIZED_TEXT
         FROM WORDS w
@@ -107,6 +128,13 @@ def list_words_in_group(cursor, group_id: int) -> List[Dict[str, Any]]:
     return _rows_to_dicts(cursor)
 
 def get_group_index(cursor, group_id: int, certificate_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """
+    Generates an occurrence index for all words contained within a specified word group.
+    Args: cursor: Database cursor object.
+        group_id (int): The ID of the word group.
+        certificate_id (Optional[int]): Optional filter to limit results to a specific certificate.   
+    Returns: List[Dict[str, Any]]: A list of occurrence records matching the group words.
+    """
     query = """
         SELECT wo.OCCURRENCE_ID, wo.CERTIFICATE_ID, bc.FILE_PATH, w.WORD_TEXT, wo.WORD_POSITION,
                wo.LINE_NUM, wo.PAGE_NUM, wo.SENTENCE_NUM, wo.PARAGRAPH_NUM
@@ -124,11 +152,16 @@ def get_group_index(cursor, group_id: int, certificate_id: Optional[int] = None)
     cursor.execute(query, params)
     return _rows_to_dicts(cursor)
 
-# ======================================================================
-# 2. ביטויים לשוניים - הגדרה
-# ======================================================================
+# 2. Linguistic Phrases - Definition
 
 def create_phrase(cursor, phrase_text: str) -> int:
+    """
+    Creates a new linguistic phrase or returns the existing phrase ID if it already exists.
+    Tokenizes the input text and maps each word to its database identifier. 
+    Args: cursor: Database cursor object.
+        phrase_text (str): The raw text of the phrase.     
+    Returns: int: The unique identifier (PHRASE_ID) of the phrase.
+    """
     cursor.execute("SELECT PHRASE_ID FROM PHRASE WHERE PHRASE_TEXT = :1", [phrase_text])
     row = cursor.fetchone()
     if row:
@@ -136,9 +169,9 @@ def create_phrase(cursor, phrase_text: str) -> int:
 
     words = tokenize_words(phrase_text)
     if not words:
-        raise ValueError(f"לא ניתן לפרק את הביטוי למילים: {phrase_text!r}")
+        raise ValueError(f"Could not tokenize phrase into words: {phrase_text!r}")
 
-    # מוודאים שכל המילים בביטוי קיימות במסד הנתונים
+    # Ensure all words in the phrase exist in the database
     word_ids = []
     for w in words:
         word_ids.append(get_existing_word(cursor, w))
@@ -163,6 +196,11 @@ def create_phrase(cursor, phrase_text: str) -> int:
     return phrase_id
 
 def list_phrases(cursor) -> List[Dict[str, Any]]:
+    """
+    Retrieves all defined linguistic phrases ordered by creation date.
+    Args:cursor: Database cursor object.
+    Returns:List[Dict[str, Any]]: A list of phrase records.
+    """
     cursor.execute("""
         SELECT PHRASE_ID, PHRASE_TEXT, WORD_COUNT, CREATED_DATE
         FROM PHRASE
@@ -170,11 +208,17 @@ def list_phrases(cursor) -> List[Dict[str, Any]]:
     """)
     return _rows_to_dicts(cursor)
 
-# ======================================================================
-# 3. ביטויים לשוניים - זיהוי מופעים בטקסט
-# ======================================================================
+# 3. Linguistic Phrases - Occurrence Identification in Text
 
 def find_phrase_occurrences(cursor, phrase_id: int, persist: bool = True) -> List[Dict[str, Any]]:
+    """
+    Searches for sequential occurrences of a multi-word phrase across text occurrences.
+    Optionally persists discovered occurrences to the database table.
+    Args: cursor: Database cursor object.
+        phrase_id (int): The ID of the phrase to search for.
+        persist (bool): Whether to save found occurrences to PHRASE_OCCURRENCE.
+    Returns:List[Dict[str, Any]]: A list of found occurrence positions and metadata.
+    """
     cursor.execute(
         "SELECT POSITION, WORD_ID FROM PHRASE_WORD WHERE PHRASE_ID = :1 ORDER BY POSITION",
         [phrase_id],
@@ -197,6 +241,7 @@ def find_phrase_occurrences(cursor, phrase_id: int, persist: bool = True) -> Lis
     candidates = cursor.fetchall()
 
     found = []
+    # Complex matching logic: verifies that subsequent words follow sequentially
     for cert_id, start_position, line_num, sentence_id in candidates:
         is_match = True
         for offset in range(1, word_count):
@@ -243,6 +288,13 @@ def find_phrase_occurrences(cursor, phrase_id: int, persist: bool = True) -> Lis
     return found
 
 def get_phrase_occurrences(cursor, phrase_id: int) -> List[Dict[str, Any]]:
+    """
+    Retrieves all stored occurrences of a specific phrase from the database.
+    
+    Args: cursor: Database cursor object.
+        phrase_id (int): The ID of the phrase.
+    Returns: List[Dict[str, Any]]: A list of phrase occurrence records.
+    """
     cursor.execute("""
         SELECT po.POCCURRENCE_ID, po.CERTIFICATE_ID, bc.FILE_PATH,
                po.START_POSITION, po.LINE_NUM, po.SENTENCE_ID
@@ -255,17 +307,30 @@ def get_phrase_occurrences(cursor, phrase_id: int) -> List[Dict[str, Any]]:
 
 
 def delete_phrase(cursor, phrase_id: int) -> bool:
+    """
+    Deletes a phrase and its associated occurrence records from the database.
+    Args: cursor: Database cursor object.
+        phrase_id (int): The ID of the phrase to delete.
+    Returns: bool: True if deletion was successful, False otherwise.
+    """
     cursor.execute("DELETE FROM PHRASE_OCCURRENCE WHERE PHRASE_ID = :1", [phrase_id])
     cursor.execute("DELETE FROM PHRASE WHERE PHRASE_ID = :1", [phrase_id])
     return cursor.rowcount > 0
 
 
 def search_text_for_phrase(cursor, phrase_text: str) -> List[Dict[str, Any]]:
+    """
+    Searches for a phrase text in the database. If defined, finds and persists its occurrences.
+    Raises an error if the phrase has not been defined yet.
+    Args: cursor: Database cursor object.
+        phrase_text (str): The text of the phrase to search for.
+    Returns: List[Dict[str, Any]]: A list of occurrence dictionaries.
+    """
     cursor.execute("SELECT PHRASE_ID FROM PHRASE WHERE PHRASE_TEXT = :1", [phrase_text])
     row = cursor.fetchone()
     if row:
         phrase_id = row[0]
         return find_phrase_occurrences(cursor, phrase_id, persist=True)
     else:
-        # כאן זורקים את השגיאה שתקפוץ בחלון למשתמש כשהביטוי לא מוגדר
-        raise ValueError("לא מוגדר כביטוי, הגדר את הביטוי ואז חפש את הופעותיו.")
+        # Here we throw the error that will pop up in a window for the user when the phrase is not defined
+        raise ValueError("Not defined as a phrase, define the phrase and then search for its occurrences.")

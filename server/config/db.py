@@ -1,15 +1,14 @@
 """
-server/config/db.py
-====================
-נקודה יחידה לפרטי החיבור ל-Oracle ולפתיחת חיבור/קורסור.
+Single point of configuration for Oracle connection details and for opening 
+connections/cursors.
 
-זה המקבילה שלנו ל-server/config/db.js בפרויקט הדוגמה (שם: Pool של
-pg שקורא DATABASE_URL מ-.env). אצלנו, במקום מחרוזת חיבור אחת,
-Oracle עובד נוח יותר עם משתנים נפרדים (USER / PASSWORD / DSN),
-ולכן כך גם בנוי קובץ ה-.env.
+This is our equivalent to server/config/db.js in the example project 
+(where a pg Pool reads DATABASE_URL from .env). In our case, instead of a 
+single connection string, Oracle works more conveniently with separate variables 
+(USER / PASSWORD / DSN), which is how the .env file is structured.
 
-לעולם אין לשמור כאן סיסמה קשיחה - הערכים תמיד מגיעים ממשתני סביבה
-(ראו .env.example לתבנית). קובץ ה-.env עצמו לא אמור לעלות ל-git.
+Hardcoded passwords must never be stored here — values always come from environment 
+variables (see .env.example for the template). The .env file itself should not be committed to git.
 """
 
 import os
@@ -28,24 +27,21 @@ DB_DSN = f"{DB_HOST}:{DB_PORT}/{DB_SERVICE}"
 
 def get_connection():
     """
-    פותח חיבור חדש ל-Oracle. כל בקשת HTTP בשרת פותחת ידית משלה
-    ב-controller (דרך get_cursor למטה) וסוגרת אותה בסיום - אין חיבור
-    גלובלי אחד שמוחזק פתוח בין בקשות, כדי שהשרת יהיה יציב גם תחת
-    כמה בקשות שמגיעות יחד.
+    Opens a new connection to Oracle. Each HTTP request in the server opens its own handle 
+    in the controller (via get_cursor below) and closes it upon completion — there is no single 
+    global connection held open between requests, ensuring stability under concurrent requests[cite: 1].
     """
     return oracledb.connect(user=DB_USER, password=DB_PASSWORD, dsn=DB_DSN)
 
 
 class get_cursor:
     """
-    Context manager נוח לשימוש בתוך controller:
-
+    Convenient context manager for use within a controller:
         with get_cursor() as (connection, cursor):
             rows = query_service.search_certificates(cursor, ...)
             connection.commit()
-
-    סוגר את הקורסור ואת החיבור אוטומטית גם אם נזרקת שגיאה באמצע.
-    """
+    Automatically closes the cursor and connection even if an exception is raised mid-execution[cite: 1].
+ """
 
     def __enter__(self):
         self.connection = get_connection()

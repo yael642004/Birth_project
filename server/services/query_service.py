@@ -1,19 +1,13 @@
 """
-query_service.py
-================
-שכבת שירותי השאילתה (Query Services) לפרויקט קונקורדנציה - תעודות לידה.
+Query services layer for the birth certificate concordance project.
 
-מממש את השירותים הנדרשים מתוך מסמך האפיון:
-  1. שליפת תעודות לפי נתונים מובנים (בית חולים / עיר / טווח תאריכים) וגם לפי מילה
-  2. הצגת כל המילים בטקסט - הכל, או מסוננת לפי תעודה/ות ספציפיות
-  3. הצגת ההקשר של מילה (KWIC - Key Word In Context), עם דפדוף בין כל המופעים
-     - קורא את הטקסט האמיתי מהקובץ הפיזי (לא רק טווחי שורות מהמסד)
-  4. אינדקס מלא לכל מילה - בשני סוגי מיקום: (LINE_NUM+PAGE_NUM) וגם (SENTENCE_NUM+PARAGRAPH_NUM)
-  5. איתור מילה לפי מיקום (למשל: "מה המילה בשורה 5 בתעודה X")
-  6. סטטיסטיקות - מס' תווים/מילים למשפט/פסקה/תעודה, ורשימת שכיחות מילים
-
-כל פונקציה מקבלת cursor פתוח (oracledb) ומחזירה נתונים - אין ניהול connection כאן,
-כדי שאפשר יהיה לקרוא לשירותים האלה גם מ-CLI, גם מ-GUI, וגם מבדיקות (pytest).
+Implements the services required by the specification document:
+  1. Certificate retrieval by structured data (hospital / city / date range) and by word.
+  2. Display of all words in the text - globally, or filtered by specific certificate(s).
+  3. Word context (KWIC - Key Word In Context) with navigation across occurrences.
+  4. Full index for every word in two location types: (LINE_NUM + PAGE_NUM) and (SENTENCE_NUM + PARAGRAPH_NUM).
+  5. Word lookup by position (e.g., "what is the word on line 5 in certificate X").
+  6. Statistics - character/word counts for sentences/paragraphs/certificates, and word frequency lists.
 """
 
 import os
@@ -24,15 +18,11 @@ from typing import Optional, List, Dict, Any
 
 def _rows_to_dicts(cursor) -> List[Dict[str, Any]]:
     """
-    ממירה תוצאות שאילתה ל-list של dict-ים, בשימוש חוזר בכל השירותים
-    בקובץ הזה במקום לשכפל cols=[...]; return [dict(zip(...))...] בכל
-    פונקציה בנפרד.
+    Converts query results into a list of dictionaries, reused across all services
+    in this module instead of duplicating column mapping logic.
 
-    כמו כן מעצבת כל עמודת תאריך/שעה (datetime.date/datetime.datetime
-    שמוחזרת מ-oracledb, למשל ISSUE_DATE) כמחרוזת DD/MM/YYYY - אחרת
-    Flask's jsonify מסדר אובייקטי datetime בברירת המחדל שלו לפורמט
-    RFC-822 באנגלית ("Sat, 06 Jan 2024 00:00:00 GMT"), שגם לא קריא
-    בעברית וגם ארוך מדי לעמודת טבלה (מוצג חתוך בממשק).
+    Also formats any datetime or date values (such as ISSUE_DATE from oracledb)
+    into 'DD/MM/YYYY' format for clean front-end display.
     """
     cols = [d[0] for d in cursor.description]
     rows = []
@@ -54,15 +44,11 @@ def _rows_to_dicts(cursor) -> List[Dict[str, Any]]:
 
 def reconstruct_certificate_from_index(cursor, certificate_id: int) -> Dict[str, Any]:
     """
-    מרכיב מחדש את הטקסט של אישור הלידה מתוך אינדקס המילים בלבד,
-    תוך התחשבות בחלוקה לפסקאות ולשורות שנשמרה במסד הנתונים.
+    Reconstructs the birth certificate text solely from the word index,
+    accounting for paragraph and line breakdowns stored in the database.
 
-    מחזירה dict עם "text" (המחרוזת המלאה, לתצוגה כמו קודם) וגם
-    "lines" - רשימת {"line_num", "text"} אחת לכל שורה שהוצגה, עם
-    ה-LINE_NUM האמיתי מה-DB. בלי זה, לקוח שרוצה לקפוץ/להדגיש שורה
-    ספציפית (למשל מתוך "הקשר המילה") נאלץ לנחש אותה בחיפוש טקסטואלי
-    חופשי על כל המסמך - מה שמדגיש כל מופע של המילה בטעות, לא רק את
-    זה שממנו הגיע הקישור.
+    Returns a dict with 'text' (full string for view rendering) and 'lines'
+    (a list of {"line_num", "text"} mappings) to allow precise UI highlighting.
     """
     cursor.execute("""
         SELECT wo.PARAGRAPH_NUM, wo.LINE_NUM, w.WORD_TEXT
@@ -76,11 +62,10 @@ def reconstruct_certificate_from_index(cursor, certificate_id: int) -> Dict[str,
     if not rows:
         return {"text": "לא נמצאו נתונים עבור תעודה זו.", "lines": []}
 
-    reconstructed_lines = []      # להצגה כטקסט מלא (כמו קודם)
-    line_entries = []             # {"line_num", "text"} - אחת לכל שורה אמיתית
+    reconstructed_lines = []
+    line_entries = []
     current_line_words = []
 
-    # אתחול המשתנים לפי המילה הראשונה
     current_para = rows[0][0]
     current_line = rows[0][1]
 
@@ -90,46 +75,34 @@ def reconstruct_certificate_from_index(cursor, certificate_id: int) -> Dict[str,
         line_entries.append({"line_num": current_line, "text": text})
 
     for para, line, word in rows:
-        # אם התחלנו פסקה חדשה
         if para != current_para:
-            _flush_line()  # סגירת השורה הקודמת
-            reconstructed_lines.append("")  # שורת רווח להפרדה בין פסקאות
+            _flush_line()
+            reconstructed_lines.append("")
             current_line_words = [word]
             current_para = para
             current_line = line
-
-        # אם התחלנו שורה חדשה באותה פסקה
         elif line != current_line:
             _flush_line()
             current_line_words = [word]
             current_line = line
-
-        # המשך של אותה שורה
         else:
             current_line_words.append(word)
 
-    # הוספת השורה האחרונה שנשארה
     if current_line_words:
         _flush_line()
 
     return {"text": "\n".join(reconstructed_lines), "lines": line_entries}
 
-# ======================================================================
-# 1. שליפת תעודות - לפי נתונים מובנים וגם לפי מילה
-# ======================================================================
 
 def search_certificates(
     cursor,
     hospital_name: Optional[str] = None,
     city: Optional[str] = None,
-    date_from: Optional[str] = None,   # 'DD/MM/YYYY'
-    date_to: Optional[str] = None,     # 'DD/MM/YYYY'
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     word: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    שליפת תעודות לידה לפי כל שילוב של: שם בית חולים, עיר, טווח תאריכים, ומילה
-    שמופיעה בתוך התעודה. כל הפרמטרים אופציונליים - אם לא סופק כלום, מחזיר הכל.
-    """
+    """Retrieves birth certificates matching any combination of hospital name, city, date range, and word content."""
     conditions = []
     params: Dict[str, Any] = {}
 
@@ -146,9 +119,6 @@ def search_certificates(
         JOIN WORD_OCCURRENCE wo ON wo.CERTIFICATE_ID = bc.CERTIFICATE_ID
         JOIN WORDS w ON w.WORD_ID = wo.WORD_ID
         """
-        # LIKE-סיומת ולא שוויון מדויק: בעברית מילות יחס/יידוע (ה/ו/ב/כ/ל/מ/ש)
-        # נדבקות למילה בלי רווח ("שהגב'"), ונשמרות כטוקן אחד. חיפוש שוויון
-        # מדויק על "הגב" לא היה מוצא את "שהגב" - LIKE '%'||מילה כן.
         conditions.append("w.NORMALIZED_TEXT = :word")
         params["word"] = word.lower()
 
@@ -177,16 +147,8 @@ def search_certificates(
     return _rows_to_dicts(cursor)
 
 
-# ======================================================================
-# 2. הצגת כל המילים בטקסט - הכל, או מסוננת לפי תעודה/ות
-# ======================================================================
-
 def list_all_words(cursor, certificate_ids: Optional[List[int]] = None) -> List[Dict[str, Any]]:
-    """
-    מחזיר רשימת מילים ייחודיות, עם מספר המופעים הכולל שלהן.
-    אם certificate_ids לא סופק - מחזיר לפי כל בסיס הנתונים.
-    אם סופק - מסנן רק למופעים בתוך אותן תעודות.
-    """
+    """Returns a list of unique words with total occurrence counts, optionally filtered by specific certificate IDs."""
     if certificate_ids:
         placeholders = ", ".join(f":id{i}" for i in range(len(certificate_ids)))
         query = f"""
@@ -211,15 +173,8 @@ def list_all_words(cursor, certificate_ids: Optional[List[int]] = None) -> List[
     return _rows_to_dicts(cursor)
 
 
-# ======================================================================
-# 3. הקשר של מילה (KWIC) - שליפת השורות מקובץ הטקסט הפיזי
-# ======================================================================
-
 def get_word_context(cursor, word: str, base_dir: str = "", context_lines: int = 1) -> List[Dict[str, Any]]:
-    """
-    מאתר את הקשר המילה ישירות מתוך בסיס הנתונים (ללא תלות בקבצים פיזיים),
-    על ידי הרכבה מחדש של המשפטים מתוך טבלת מופעי המילים.
-    """
+    """Retrieves KWIC (Key Word In Context) details by rebuilding sentence context from occurrence mappings."""
     cursor.execute("""
         SELECT wo.OCCURRENCE_ID, wo.CERTIFICATE_ID, wo.SENTENCE_NUM, wo.PARAGRAPH_NUM,
                wo.LINE_NUM, bc.FILE_PATH
@@ -228,15 +183,13 @@ def get_word_context(cursor, word: str, base_dir: str = "", context_lines: int =
         JOIN BIRTH_CERTIFICATE bc ON bc.CERTIFICATE_ID = wo.CERTIFICATE_ID
         WHERE w.NORMALIZED_TEXT = :word
         ORDER BY wo.CERTIFICATE_ID, wo.SENTENCE_NUM
-    """,{"word": word.lower()})
+    """, {"word": word.lower()})
     occurrences = cursor.fetchall()
 
     results = []
     for occ_id, cert_id, sent_num, para_num, line_num, file_path in occurrences:
-        # טווח המשפטים שאנחנו רוצים להציג כ"הקשר"
         lo, hi = sent_num - context_lines, sent_num + context_lines
         
-        # שליפת המילים מאותם משפטים כדי להרכיב את הטקסט
         cursor.execute("""
             SELECT w.WORD_TEXT, wo.SENTENCE_NUM
             FROM WORD_OCCURRENCE wo
@@ -247,11 +200,9 @@ def get_word_context(cursor, word: str, base_dir: str = "", context_lines: int =
         """, {"cert_id": cert_id, "lo": lo, "hi": hi})
         
         words_in_context = cursor.fetchall()
-        
         if not words_in_context:
             continue
             
-        # הרכבת המילים למשפט מחובר
         extracted_text = " ".join([row[0] for row in words_in_context])
 
         results.append({
@@ -268,18 +219,8 @@ def get_word_context(cursor, word: str, base_dir: str = "", context_lines: int =
     return results
 
 
-# ======================================================================
-# 4. אינדקס מלא - שני סוגי מיקום: (שורה+עמוד) וגם (משפט+פסקה)
-# ======================================================================
-
 def get_word_index(cursor, word: str, certificate_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    """
-    מחזיר את כל המיקומים של מילה נתונה, בשני ייצוגי מיקום שונים
-    בו-זמנית (כפי שנדרש באפיון):
-      - מיקום פיזי:  LINE_NUM + PAGE_NUM
-      - מיקום מבני:  SENTENCE_NUM + PARAGRAPH_NUM
-    ניתן לסנן לתעודה ספציפית, או להשאיר ריק לכל בסיס הנתונים.
-    """
+    """Returns dual-location mapping (physical line/page and structural sentence/paragraph) for a given word."""
     query = """
         SELECT wo.OCCURRENCE_ID, wo.CERTIFICATE_ID, bc.FILE_PATH, wo.WORD_POSITION,
                wo.LINE_NUM, wo.PAGE_NUM,
@@ -299,10 +240,6 @@ def get_word_index(cursor, word: str, certificate_id: Optional[int] = None) -> L
     return _rows_to_dicts(cursor)
 
 
-# ======================================================================
-# 5. איתור מילה לפי מיקום  (למשל: "מה המילה בשורה 5, תעודה 12")
-# ======================================================================
-
 def find_word_by_position(
     cursor,
     certificate_id: int,
@@ -311,11 +248,7 @@ def find_word_by_position(
     paragraph_num: Optional[int] = None,
     word_position: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    השירות ההופכי ל-get_word_index: נותנים מיקום (לפי שורה, או לפי
-    משפט/פסקה, או לפי מיקום גלובלי), ומקבלים אילו מילים נמצאות שם.
-    אפשר לשלב כמה קריטריונים יחד לצמצום התוצאה.
-    """
+    """Inverse of get_word_index: locates words situated at specific physical or structural positions."""
     conditions = ["wo.CERTIFICATE_ID = :cert_id"]
     params: Dict[str, Any] = {"cert_id": certificate_id}
 
@@ -344,16 +277,8 @@ def find_word_by_position(
     return _rows_to_dicts(cursor)
 
 
-# ======================================================================
-# 6. סטטיסטיקות - תווים/מילים למשפט/פסקה/תעודה, ושכיחות מילים
-# ======================================================================
-
 def get_certificate_statistics(cursor, certificate_id: int) -> Dict[str, Any]:
-    """
-    סטטיסטיקה על תעודה בודדת: מספר מילים כולל, מספר משפטים, מספר
-    פסקאות, ומספר תווים כולל (מחושב מסכום אורכי WORD_TEXT - קירוב
-    סביר בלי לשמור את הטקסט המלא במסד הנתונים, כפי שנדרש באפיון).
-    """
+    """Calculates granular text metrics for an individual certificate."""
     cursor.execute("""
         SELECT COUNT(*) AS WORD_COUNT,
                COALESCE(SUM(LENGTH(w.WORD_TEXT)), 0) AS CHAR_COUNT
@@ -386,10 +311,7 @@ def get_certificate_statistics(cursor, certificate_id: int) -> Dict[str, Any]:
 
 
 def get_word_frequency(cursor, top_n: int = 20, certificate_id: Optional[int] = None) -> List[Dict[str, Any]]:
-    """
-    רשימת שכיחות מילים: המילים הנפוצות ביותר, לכל בסיס הנתונים או
-    לתעודה ספציפית.
-    """
+    """Generates top-N word frequency ranking across the entire database or a specific certificate."""
     query = """
         SELECT w.WORD_TEXT, COUNT(*) AS FREQUENCY
         FROM WORD_OCCURRENCE wo
@@ -409,24 +331,3 @@ def get_word_frequency(cursor, top_n: int = 20, certificate_id: Optional[int] = 
 
     cursor.execute(query, params)
     return _rows_to_dicts(cursor)
-
-
-# ======================================================================
-# הדגמה קצרה (הרצה ישירה של הקובץ) - לא חובה, נוח לבדיקה ידנית
-# ======================================================================
-
-if __name__ == "__main__":
-    # פרטי החיבור נטענים מ-server/.env (ראו server/config/db.py) ולא
-    # כתובים כאן בקוד - עקבי עם הכלל שכבר חל על שאר הפרויקט (ראו
-    # הערת האבטחה ב-db.py וב-Birth_parser.main()).
-    from server.config.db import DB_USER, DB_PASSWORD, DB_DSN
-
-    with oracledb.connect(user=DB_USER, password=DB_PASSWORD, dsn=DB_DSN) as connection:
-        with connection.cursor() as cursor:
-            print("=== כל התעודות ===")
-            for row in search_certificates(cursor):
-                print(row)
-
-            print("\n=== 10 המילים הנפוצות ביותר ===")
-            for row in get_word_frequency(cursor, top_n=10):
-                print(row)
